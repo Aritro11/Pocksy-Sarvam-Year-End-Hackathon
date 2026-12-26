@@ -1,36 +1,102 @@
 # Lasto
 
 **Make your money last.**  
-A minimal, mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon.
+A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon.
+
+> **Live demo:** Cloudflare HTTPS tunnel URL shared during review / testing (see setup below to run locally).  
+> **Core principle:** **Zero AI in financial arithmetic.** AI is used strictly for *perception, translation, speech, and read-only tool-backed phrasing*. Every rupee, allowance, bill deduction, reconciliation check, and `Buy?` simulation uses exact integer `paise` math in `app/domain/`.
 
 ---
 
-## Core Ideas
+## What Makes Lasto Different
 
-- **One fixed daily number (`Safe today`):** Calculated every morning from pooled spending accounts minus user-chosen `Set aside` and unbilled credit card spends. Mid-day spending shows `₹X over` instead of shifting today's baseline; tomorrow adjusts cleanly.
-- **No AI in arithmetic:** Every rupee, pool balance, reconciliation gap, and `Buy?` comparison uses exact integer `paise` math in pure Python (`app/domain/`).
-- **Capture across UPI, cards & cash:**
-  - Share payment screenshots directly from Android UPI apps (`Navi`, `PhonePe`, `GPay`, `Paytm`, `Slice` verified via Web Share Target) or upload screenshots/PDFs (works for `BHIM` too).
-  - Record Hindi/Hinglish/English/regional voice notes (`MediaRecorder`).
-  - Quick typed notes (`chai 20, auto 60`).
-  - Bank/card CSV import backstop with **strict UTR-only auto-deduplication** (asks before merging non-UTR amount/date matches).
-- **Honest trust & multi-account rules:**
-  - `Money accounted for` displays `Pending check` until the first balance check or statement import.
-  - Self-transfers, credit card bill payments, and UPI Lite top-ups are treated as transfers (not double-counted spending).
-  - Newly discovered accounts ask once: *Spending / Savings / Card / UPI Lite*.
-- **Weekly Review (`Balances` · `Promise` · `Worth it?`):** Update one figure per spending account, check oldest balance age, rate expenses, and mark one weekly promise (`Kept` / `Partial` / `Missed`).
+1. **One fixed morning daily number (`Safe today`):**  
+   `(Spending Pool − User-chosen Set aside − Unpaid bills due before next inflow − Net unbilled credit card spends) ÷ days left`.  
+   Overspending shows `₹X over` today instead of shifting the baseline; tomorrow adjusts cleanly.
+2. **Real `Buy?` simulation (100% pure arithmetic, zero AI):**  
+   Shows exact impact on `Safe today`, `Tomorrow ≈`, days of daily pace, whether a purchase dips into `Set aside` or reserved bills, and compares `Buy now` vs `Spread over 3 days` vs `After next inflow`.
+3. **Closes the `Worth it?` → Insight → Promise loop:**  
+   Tag spends `✓`/`✕` → Lasto totals what was marked not worth it by category and late-night window (e.g., after 10 PM) → one tap turns a leak into next week's promise with factual progress counts (no streak shaming).
+4. **Adaptive income modes + Pending invoices:**  
+   *Fixed payday*, *Allowance / lump sum*, *Freelance / irregular* (tracks pending invoices **outside** `Safe today` until marked received), and *Mixed*.
+5. **11 Indian languages + uniform display language:**  
+   Supports English, Hindi, Bengali, Marathi, Tamil, Telugu, Odia, Kannada, Malayalam, Urdu (RTL), and Punjabi. Speak in Hindi or mix English + local language — Lasto normalizes voice & typed entries into the app's **single selected display language** and stages an editable **Confirm & Save** preview before logging.
+6. **Honest trust & multi-account rules:**  
+   - `Money accounted for` displays `Pending check` until a real baseline balance check exists.
+   - Strict **12-digit UTR-only auto-deduplication** (asks before merging same-amount, same-day spends like two ₹20 chais).
+   - Self-transfers, credit card bill payments, and UPI Lite top-ups are treated as transfers.
+   - Recurring spend detector + inline SVG cumulative pacing chart (`actual` vs `even pace`).
 
 ---
 
 ## Sarvam AI Products Used
 
-| Product | Role in Lasto |
-| :--- | :--- |
-| **Document AI** (`Sarvam Vision`) | Extracts amount, direction, payee, UPI ID, 12-digit UTR, date, status, and account hint from shared/uploaded payment screenshots and PDFs. |
-| **Saaras v4** | Transcribes short voice notes in Hindi, Hinglish, English, and other Indian languages. |
-| **Sarvam 105B** | Extracts structured transaction items from voice transcripts and typed notes, and turns the user's one-line resolution into a short goal label. |
+| Product | Role in Lasto | Notes |
+| :--- | :--- | :--- |
+| **Document AI** (`Sarvam Vision`) | Extracts receipt fields + per-field confidence scores (`annotations`) from shared/uploaded screenshots and multi-page PDF bank statements (`transactions` array + `Opening + Credits − Debits = Closing` check). | Verified live on 5/6 UPI apps (Navi, PhonePe, GPay, Paytm, Slice; ~4.6–7.2s). Upload fallback works for BHIM. Includes one-tap **Try sample receipt**. |
+| **Saaras v4** | Transcribes/translates voice notes with auto language detection and `translate` / `codemix` modes. | Normalizes mixed English + local-language speech into the chosen uniform display language. |
+| **Sarvam 105B** | Structured JSON extraction from voice/typed notes, 1-line resolution summary, and **`Ask Lasto`** read-only Q&A via V2 tool calling (`POST /v2/chat/completions`). | `105B` never calculates math itself — it invokes deterministic Python tools returning exact `paise` values. |
+| **Mayura & Sarvam Translate** | Translates UI strings (SQLite-cached), dynamic briefs, and non-English voice transcripts (`POST /translate`). | Routes 10 Indic + English colloquial/code-mixed strings to `mayura:v1`, and Urdu (`ur-IN`) / longer inputs to `sarvam-translate:v1`. |
+| **Bulbul v4-flash** | **`Listen (15s)`** spoken daily brief (`POST /text-to-speech`) in 10 Indic + English languages. | Honest fallback note shown for Urdu (`ur-IN`), which Bulbul does not currently support. |
+| **Sarvam Prism** | Fast categorical merchant triage (`POST /v2/systemone`) into `Food / Transport / Bills / Shopping / Study / Health / Other` with confidence gating. | **Never** used in `Buy?` or financial advice. Low confidence prompts the user. |
 
-*(Zero AI is used in `Buy?` or any financial arithmetic.)*
+---
+
+## Verified Real UPI App Share Sheet Matrix
+
+| App | Android Web Share Target | Extraction |
+| :--- | :--- | :--- |
+| **Navi** | Shown | Amount, direction, UTR, date, account extracted |
+| **PhonePe** | Shown | Amount, direction, UTR, date, account extracted |
+| **Google Pay** | Shown | Amount, direction, UTR, date, account extracted |
+| **Paytm** | Shown | Amount, direction, UTR, date, account extracted |
+| **Slice** | Shown | Amount, direction, UTR, date, `slice CC xx3171` extracted |
+| **BHIM** | Not shown in Android Share Sheet | Handled via Upload fallback on `/capture` |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  User["Mobile PWA / Browser"] --> Routes["app/routes/* (FastAPI routers)"]
+  Routes --> Domain["app/domain/* (Pure Python paise math, zero AI)"]
+  Routes --> Services["app/services.py (Orchestration & CSV parser)"]
+  Services --> Sarvam["app/sarvam_client.py"]
+  Sarvam --> DocAI["Document AI (receipts + PDF statements)"]
+  Sarvam --> Saaras["Saaras v4 (STT translate / codemix)"]
+  Sarvam --> LLM["Sarvam 105B (extraction + tool-calling Q&A)"]
+  Sarvam --> Trans["Mayura / Sarvam Translate (11 languages)"]
+  Sarvam --> TTS["Bulbul v4-flash (15s spoken brief)"]
+  Sarvam --> Prism["Sarvam Prism (merchant category only)"]
+  Routes --> DB["SQLite (data/lasto.db, WAL)"]
+```
+
+### Project Layout
+
+```text
+app/
+  domain/
+    __init__.py      # Exact integer paise parsing & Indian digit formatting
+    parsing.py       # UTR, account keys, receipt dates & HH:MM timestamps
+    daily_budget.py  # Morning-locked Safe today, bills, Buy? ledger impact
+    rules.py         # UTR-only dedupe, self-transfers, Money accounted for
+    insights.py      # Worth it? leaks, recurring detector, pacing, spoken brief
+  i18n.py            # 11-language registry (incl. Urdu RTL), routing & UI catalog
+  db.py              # SQLite schema, non-destructive migrations, ledger queries
+  demo_seed.py       # Rich Demo Mode (SBI, UPI Lite, Slice CC, bills, leaks, invoice)
+  sarvam_client.py   # Thin async client for all 6 Sarvam AI products
+  services.py        # Pipelines, SQLite translation cache, Ask Lasto tools, CSV parser
+  ui.py              # Matte obsidian design system, gauges, SVG pacing chart, RTL
+  routes/            # Modular FastAPI routers: onboarding, home, capture, buy, review, ask
+  static/            # PWA icons + synthetic sample-receipt.png
+  main.py            # Clean app entrypoint mounting routers
+scripts/
+  smoke_sarvam.py    # CLI smoke test for Sarvam APIs
+tests/
+  test_domain.py     # Pure domain, i18n routing & client helper tests
+  test_integration.py # End-to-end route tests across Demo, bills, Buy?, CSV, staging, Undo
+```
 
 ---
 
@@ -45,7 +111,7 @@ cp .env.example .env.local
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000` and tap **Try Live Demo** to explore with realistic sample data, or set up your own profile.
+Open `http://127.0.0.1:8000` and tap **Try Live Demo** to explore pooled accounts, upcoming bills, Slice Card rail handling, `Worth it?` leak analysis, recurring detection, SVG cycle pacing, and the **Try sample receipt** button.
 
 ### Run Tests
 
@@ -53,46 +119,19 @@ Open `http://127.0.0.1:8000` and tap **Try Live Demo** to explore with realistic
 uv run pytest -v
 ```
 
-### Test Sarvam APIs from CLI
-
-```bash
-uv run python scripts/smoke_sarvam.py
-uv run python scripts/smoke_sarvam.py --receipt path/to/screenshot.jpg
-uv run python scripts/smoke_sarvam.py --audio path/to/note.wav
-```
-
-### Android Share Target (PWA)
-
-Web Share Target requires HTTPS and installing the app via Chrome (**⋮ → Install app**). For local testing, expose port `8000` with Cloudflare quick tunnel:
+### Android Share Target (HTTPS via Cloudflare Tunnel)
 
 ```bash
 cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
----
-
-## Project Layout
-
-```text
-app/
-  domain/          # Pure exact-paise math, parsing, dedupe, transfer rules
-  db.py            # SQLite schema & daily snapshot lock
-  demo_seed.py     # Labelled Demo Mode seed
-  sarvam_client.py # Thin async client (Document AI, Saaras v4, Sarvam 105B)
-  services.py      # Extraction orchestration + deterministic CSV parser
-  ui.py            # Design system, SVG radial gauge, trust ring, UPI avatars
-  main.py          # FastAPI routes & PWA endpoints
-scripts/
-  smoke_sarvam.py  # Quick CLI smoke test
-tests/
-  test_domain.py
-  test_integration.py
-```
+Open the printed `https://*.trycloudflare.com` URL on Android Chrome → **⋮ → Install app**.
 
 ---
 
-## Privacy & Security Notes
+## Privacy, Tone & Safety Notes
 
 - `SARVAM_API_KEY` stays strictly server-side in `.env.local` (git-ignored).
 - Local SQLite databases and uploaded receipts live under `data/` (git-ignored).
-- No financial accounts are linked automatically; no investment advice or ranking language is generated.
+- `app/static/sample-receipt.png` is synthetic with zero personal data.
+- Strictly factual and non-judgmental copy: no streak-shaming, no guilt alerts, no investment or ranking advice.

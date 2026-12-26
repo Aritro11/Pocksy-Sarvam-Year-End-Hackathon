@@ -1,0 +1,909 @@
+"""Home dashboard (Ruled Passbook Day-Ruler hero), daily audio brief, review resolvers, and Undo."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from typing import Any
+
+from datetime import date
+import json
+import uuid
+from urllib.parse import quote
+
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from app.db import (
+    _days_until_with_status,
+    _now_iso,
+    consume_sarvam_quota,
+    get_active_display_lang,
+    get_conn,
+    get_money_accounted_for,
+    get_or_lock_today_snapshot,
+    get_skipped_total_paise,
+    get_yesterday_leftover,
+    load_tx_facts,
+    recalculate_today_snapshot,
+    today_iso,
+)
+from app.domain import format_inr, parse_inr_to_paise
+from app.domain.insights import (
+    build_spoken_daily_brief,
+    compute_worth_it_summary,
+    income_pattern_label_and_note,
+)
+from app.i18n import get_lang_spec, get_ui_strings
+from app.routes.common import client_ip, friendly_date, get_session_profile, paise_to_input, sarvam_configured, topbar, user_avatar_link
+from app.sarvam_client import synthesize_speech_bulbul
+from app.services import translate_and_cache
+from app.ui import SPEAKER_SVG, e, render_allowance_ruler, render_mini_ring, render_page, upi_row_avatar
+
+router = APIRouter()
+
+
+def _render_grouped_reviews(
+    accounts: list[Any],
+    review_txs: list[Any],
+    ui: dict[str, str],
+    all_txs_by_id: dict[str, Any] | None = None,
+) -> str:
+    peer_lookup = all_txs_by_id or {}
+    new_accts = [a for a in accounts if int(a["needs_classification"])]
+    dupes = [t for t in review_txs if t["needs_review_reason"] == "possible_duplicate"]
+    self_txs = [t for t in review_txs if t["needs_review_reason"] == "possible_self_transfer"]
+    low_cat = [t for t in review_txs if t["needs_review_reason"] == "low_confidence_category"]
+    inflows = [t for t in review_txs if t["needs_review_reason"] == "confirm_income_save_first"]
+
+    total = len(new_accts) + len(dupes) + len(self_txs) + len(low_cat) + len(inflows)
+    if total == 0:
+        return ""
+
+    parts: list[str] = [
+        f'<div class="section-head"><h2 class="section-title">{e(ui["needs_review"])}</h2><span class="micro">{total} open</span></div>'
+    ]
+
+    if new_accts:
+        parts.append(f'<div class="sub-group-label"><span>Accounts</span><span>{len(new_accts)}</span></div>')
+        for a in new_accts:
+            parts.append(
+                f"""<div class="open-row">
+                  <div class="open-row-top"><strong>{e(a['display_name'])}</strong><span class="micro">Include in daily pool?</span></div>
+                  <div class="chip-row">
+                    <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
+                      <input type="hidden" name="account_type" value="spending">
+                      <button type="submit" class="btn-chip primary">Spending</button>
+                    </form>
+                    <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
+                      <input type="hidden" name="account_type" value="savings">
+                      <button type="submit" class="btn-chip">Savings</button>
+                    </form>
+                    <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
+                      <input type="hidden" name="account_type" value="credit_card">
+                      <button type="submit" class="btn-chip">Card</button>
+                    </form>
+                    <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
+                      <input type="hidden" name="account_type" value="upi_lite_pocket">
+                      <button type="submit" class="btn-chip">UPI Lite</button>
+                    </form>
+                  </div>
+                </div>"""
+            )
+
+    if inflows:
+        parts.append(f'<div class="sub-group-label"><span>Inflows</span><span>{len(inflows)}</span></div>')
+        for t in inflows:
+            parts.append(
+                f"""<div class="open-row">
+                  <div class="open-row-top"><strong>{e(t['payee'])}</strong><span class="num" style="color:var(--forest);font-weight:600;">+{e(format_inr(int(t['amount_paise'])))}</span></div>
+                  <div class="micro" style="margin-bottom:8px;">New credit. Set aside any amount first.</div>
+                  <form action="/transactions/{e(t['id'])}/save-first" method="post" style="display:flex;gap:8px;align-items:center;">
+                    <input name="set_aside_add" type="text" inputmode="decimal" placeholder="Set aside (₹)" style="height:36px;">
+                    <button type="submit" class="btn-chip primary" style="height:36px;flex-shrink:0;">Save first</button>
+                  </form>
+                  <form action="/transactions/{e(t['id'])}/resolve" method="post" style="margin-top:8px;">
+                    <input type="hidden" name="action" value="keep_income">
+                    <button type="submit" class="btn-chip">Skip</button>
+                  </form>
+                </div>"""
+            )
+
+    tx_checks = dupes + self_txs + low_cat
+    if tx_checks:
+        parts.append(f'<div class="sub-group-label"><span>Checks</span><span>{len(tx_checks)}</span></div>')
+        for t in tx_checks:
+            amt = format_inr(int(t["amount_paise"]))
+            reason = t["needs_review_reason"]
+            if reason == "possible_duplicate":
+                peer = peer_lookup.get(str(t["review_ref_id"] or ""))
+                cur_meta = f"{t['payee']} ({t['source']}{', ' + t['tx_time_hhmm'] if t['tx_time_hhmm'] else ''})"
+                peer_meta = (
+                    f"{peer['payee']} ({peer['source']}{', ' + peer['tx_time_hhmm'] if peer['tx_time_hhmm'] else ''})"
+                    if peer is not None
+                    else "Earlier entry today"
+                )
+                hint_txt = ""
+                if t["confidence_json"]:
+                    try:
+                        c_data = json.loads(str(t["confidence_json"]))
+                        if c_data.get("prism_dup_hint"):
+                            hint_txt = f' {e(str(c_data["prism_dup_hint"]))}.'
+                    except json.JSONDecodeError:
+                        pass
+                parts.append(
+                    f"""<div class="open-row">
+                      <div class="open-row-top"><span><strong>{e(amt)}</strong></span><span class="micro">Duplicate?</span></div>
+                      <div class="micro" style="margin-bottom:4px;">1. {e(peer_meta)}</div>
+                      <div class="micro" style="margin-bottom:6px;">2. {e(cur_meta)}.{hint_txt}</div>
+                      <div class="chip-row">
+                        <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
+                          <input type="hidden" name="action" value="keep_both">
+                          <button type="submit" class="btn-chip primary">Keep both</button>
+                        </form>
+                        <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
+                          <input type="hidden" name="action" value="merge_drop">
+                          <button type="submit" class="btn-chip">Same purchase</button>
+                        </form>
+                      </div>
+                    </div>"""
+                )
+            elif reason == "low_confidence_category":
+                parts.append(
+                    f"""<div class="open-row">
+                      <div class="open-row-top"><span><strong>{e(t['payee'])}</strong> ({e(amt)})</span><span class="micro">Choose category</span></div>
+                      <div class="chip-row">
+                        {"".join(f'<form class="inline" action="/transactions/{e(t["id"])}/resolve" method="post"><input type="hidden" name="action" value="cat:{c}"><button type="submit" class="btn-chip">{c}</button></form>' for c in ("Food", "Transport", "Bills", "Shopping", "Study", "Health", "Other"))}
+                      </div>
+                    </div>"""
+                )
+            else:
+                parts.append(
+                    f"""<div class="open-row">
+                      <div class="open-row-top"><span><strong>{e(t['payee'])}</strong> ({e(amt)})</span><span class="micro">Did you send this to yourself?</span></div>
+                      <div class="micro" style="margin-bottom:8px;">Own name match.</div>
+                      <div class="chip-row">
+                        <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
+                          <input type="hidden" name="action" value="mark_transfer">
+                          <button type="submit" class="btn-chip primary">Transfer</button>
+                        </form>
+                        <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
+                          <input type="hidden" name="action" value="mark_expense">
+                          <button type="submit" class="btn-chip">Spend</button>
+                        </form>
+                      </div>
+                    </div>"""
+                )
+
+    return f'<section><div class="section-head"><h2 class="section-title">{e(ui["needs_review"])}</h2><span class="micro">{total} open</span></div><div class="group-card">{"".join(parts[1:])}</div></section>'
+
+
+def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] | None = None) -> str:
+    if not txs:
+        return '<div class="empty">No transactions recorded yet. Select the plus button below to add a receipt, voice note, or statement.</div>'
+    acct_lookup = accounts_map or {}
+    groups: OrderedDict[str, list[Any]] = OrderedDict()
+    for t in txs:
+        groups.setdefault(str(t["date_iso"]), []).append(t)
+
+    parts: list[str] = []
+    for dt_iso, rows in groups.items():
+        day_spend = sum(
+            int(r["amount_paise"])
+            for r in rows
+            if r["kind"] == "expense" and r["direction"] == "debit"
+        )
+        day_total_txt = f"{format_inr(day_spend)} spent" if day_spend > 0 else ""
+        items_html = ""
+        for t in rows:
+            is_credit = t["direction"] == "credit"
+            is_neutral = t["kind"] in {"transfer", "card_payment", "pocket_topup"}
+            amt_str = (
+                f"+{format_inr(int(t['amount_paise']))}"
+                if (is_credit and not is_neutral)
+                else format_inr(int(t["amount_paise"]))
+            )
+            amt_cls = "ledger-amt muted" if is_neutral else ("ledger-amt credit" if is_credit else "ledger-amt")
+            acct_name = acct_lookup.get(str(t["account_id"] or ""), "")
+            kind_label = (
+                "Self-transfer"
+                if t["kind"] == "transfer"
+                else "Card bill payment"
+                if t["kind"] == "card_payment"
+                else "Wallet top-up"
+                if t["kind"] == "pocket_topup"
+                else str(t["category"])
+            )
+            short_acct = acct_name.replace(" Spending", "").replace(" Pocket", "").strip()
+            meta_txt = ", ".join(p for p in (kind_label, short_acct) if p)
+
+            status_html = (
+                '<div class="ledger-status verified"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>UTR</div>'
+                if t["utr"]
+                else f'<div class="ledger-status">{e(str(t["source"]).capitalize())}</div>'
+            )
+            avatar_html = upi_row_avatar(
+                str(t["payee"]),
+                str(t["category"]),
+                kind=str(t["kind"]),
+                direction=str(t["direction"]),
+                account_label=acct_name,
+            )
+            items_html += f"""
+            <div class="ledger-row">
+              <div class="ledger-left">
+                {avatar_html}
+                <div class="ledger-mid">
+                  <div class="ledger-title">{e(t['payee'])}</div>
+                  <div class="ledger-meta">{e(meta_txt)}</div>
+                </div>
+              </div>
+              <div class="ledger-right">
+                <div class="{amt_cls}">{e(amt_str)}</div>
+                {status_html}
+              </div>
+            </div>"""
+        parts.append(
+            f'<div class="ledger-date-head"><span>{e(friendly_date(dt_iso))}</span><span class="num">{e(day_total_txt)}</span></div>'
+            f'{items_html}'
+        )
+    return "".join(parts)
+
+
+@router.get("/", response_class=HTMLResponse)
+async def home(
+    request: Request,
+    msg: str = "",
+    undo_tx: str = "",
+    undo_sweep: str = "",
+    logged_amt: str = "",
+) -> HTMLResponse:
+    with get_conn() as conn:
+        token, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        lang = get_active_display_lang(conn, profile, session_token=token)
+        ui = get_ui_strings(conn, lang)
+        spec = get_lang_spec(lang)
+        snap = get_or_lock_today_snapshot(conn, profile)
+        accounted = get_money_accounted_for(conn, profile)
+        yesterday_leftover = get_yesterday_leftover(conn, profile, snap)
+        skipped_total = get_skipped_total_paise(conn, str(profile["id"]))
+        due_waits = conn.execute(
+            """
+            SELECT * FROM buy_decisions
+            WHERE profile_id = ? AND decision = 'wait' AND revisit_after_iso <= ?
+            ORDER BY revisit_after_iso ASC, created_at ASC
+            """,
+            (profile["id"], today_iso()),
+        ).fetchall()
+        accounts = conn.execute(
+            "SELECT * FROM accounts WHERE profile_id = ? ORDER BY needs_classification DESC, display_name ASC",
+            (profile["id"],),
+        ).fetchall()
+        review_txs = conn.execute(
+            "SELECT * FROM transactions WHERE profile_id = ? AND needs_review_reason IS NOT NULL ORDER BY date_iso DESC, created_at DESC",
+            (profile["id"],),
+        ).fetchall()
+        recent_txs = conn.execute(
+            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 18",
+            (profile["id"],),
+        ).fetchall()
+        promise = conn.execute(
+            "SELECT * FROM promises WHERE profile_id = ? AND outcome = 'active' ORDER BY created_at DESC LIMIT 1",
+            (profile["id"],),
+        ).fetchone()
+        pending_inv_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM pending_invoices WHERE profile_id = ? AND status = 'pending'",
+            (profile["id"],),
+        ).fetchone()["c"]
+        facts = load_tx_facts(conn, str(profile["id"]))
+
+    view = snap["view"]
+    val_txt = f"{format_inr(abs(view.remaining_today_paise))} today" if view.is_over else (
+        f"{format_inr(view.remaining_today_paise)} today" if lang == "en-IN" else format_inr(view.remaining_today_paise)
+    )
+    kicker_txt = ui["over_today"] if view.is_over else ui["safe_today"]
+    day_word = "day" if view.days_remaining == 1 else "days"
+    sub_txt = f"{view.days_remaining} {day_word} left until next inflow. Tomorrow projects {format_inr(view.tomorrow_preview_paise)}."
+    # Plain-English breakdown matching start-of-day math dynamically
+    start_bal = snap["spending_balance_paise"] + view.spent_today_paise
+    calc_parts = [format_inr(start_bal)]
+    if snap["set_aside_paise"] > 0:
+        calc_parts.append(f"− {format_inr(snap['set_aside_paise'])} set aside")
+    if snap["committed_bills_paise"] > 0:
+        calc_parts.append(f"− {format_inr(snap['committed_bills_paise'])} bills")
+    if snap["unbilled_cc_paise"] > 0:
+        calc_parts.append(f"− {format_inr(snap['unbilled_cc_paise'])} card")
+    pool_start_val = view.pool_paise + view.spent_today_paise
+    calc_line = (
+        f"{' '.join(calc_parts)} = {format_inr(pool_start_val)} ÷ {view.days_remaining} {day_word} "
+        f"= {format_inr(view.opening_allowed_paise)}, minus {format_inr(view.spent_today_paise)} spent"
+    )
+    oldest = snap["oldest_balance_age_days"]
+    oldest_txt = f"Oldest check {oldest} days ago" if oldest is not None else ui["pending_check"]
+    spending_count = sum(
+        1 for a in accounts
+        if str(a["account_type"]) in {"spending", "cash_pocket", "upi_lite_pocket"} and not int(a["needs_classification"])
+    )
+    savings_paise = int(snap["savings_balance_paise"])
+    bills_paise = int(snap["committed_bills_paise"])
+    unbilled_cc = int(snap["unbilled_cc_paise"])
+    target_paise = int(profile["set_aside_target_paise"] or 0) if "set_aside_target_paise" in profile.keys() else 0
+    mode_info = income_pattern_label_and_note(
+        str(profile["income_pattern"]),
+        set_aside_paise=snap["set_aside_paise"],
+        opening_allowed_paise=view.opening_allowed_paise,
+    )
+    goal_summary = str(profile["resolution_goal_summary"] or profile["resolution_text"] or "").strip()
+
+    worth_sum = compute_worth_it_summary(facts)
+    brief_en = build_spoken_daily_brief(
+        opening_allowed_paise=view.opening_allowed_paise,
+        remaining_today_paise=view.remaining_today_paise,
+        is_over=view.is_over,
+        tomorrow_preview_paise=view.tomorrow_preview_paise,
+        days_remaining=view.days_remaining,
+        unpaid_bills_paise=bills_paise,
+        not_worth_total_paise=worth_sum["not_worth_total_paise"],
+        accounted_label=str(accounted["label"]),
+    )
+
+    notice = ""
+    if msg == "demo_ready":
+        notice = '<div class="toast"><span>Sample demo loaded with SBI, UPI Lite, Slice Card, upcoming bills, and late-night orders.</span></div>'
+    elif msg == "saved":
+        undo_btn = (
+            f'<form class="inline" action="/transactions/{e(undo_tx)}/undo" method="post">'
+            f'<button type="submit" class="btn-chip">{e(ui["undo"])}</button></form>'
+            if undo_tx
+            else ""
+        )
+        delta_txt = f"Saved {e(logged_amt)}. " if logged_amt else "Saved. "
+        rem_txt = f"{format_inr(abs(view.remaining_today_paise))} over" if view.is_over else f"{format_inr(view.remaining_today_paise)} left"
+        notice = f'<div class="toast"><span>{delta_txt}Today {e(rem_txt)}, tomorrow projects {e(format_inr(view.tomorrow_preview_paise))}.</span>{undo_btn}</div>'
+    elif msg == "undone":
+        notice = '<div class="toast"><span>Entry removed.</span></div>'
+    elif msg == "swept":
+        undo_sw_btn = (
+            f'<form class="inline" action="/goal/sweep/{e(undo_sweep)}/undo" method="post">'
+            f'<button type="submit" class="btn-chip">{e(ui["undo"])}</button></form>'
+            if undo_sweep
+            else ""
+        )
+        notice = f'<div class="toast"><span>Moved {e(logged_amt)} from yesterday to Set aside.</span>{undo_sw_btn}</div>'
+    elif msg == "sweep_undone":
+        notice = '<div class="toast"><span>Set aside sweep undone.</span></div>'
+
+    target_date_str = str(profile["set_aside_target_date"] or "").strip() if "set_aside_target_date" in profile.keys() else ""
+    aside_sub = ui["set_aside_sub"]
+    goal_progress_html = ""
+    if target_paise > 0:
+        pct_goal = min(100, round((snap["set_aside_paise"] * 100) / target_paise))
+        date_bit = f" by {friendly_date(target_date_str)}" if target_date_str else ""
+        aside_sub = f"{format_inr(snap['set_aside_paise'])} of {format_inr(target_paise)}{date_bit}"
+        goal_progress_html = (
+            f'<div class="cmp-track" style="margin-top:6px;"><div class="cmp-bar pos" style="width:{pct_goal}%"></div></div>'
+        )
+
+    pool_bits = [f"Across {spending_count} spending accounts"]
+    if bills_paise > 0:
+        pool_bits.append(f"{format_inr(bills_paise)} bills held")
+    if unbilled_cc > 0:
+        pool_bits.append(f"{format_inr(unbilled_cc)} card unbilled")
+    pool_sub = ", ".join(pool_bits)
+
+    savings_note = (
+        f'<span>{e(format_inr(savings_paise))} {e(ui["savings_kept_separate"])}</span>'
+        if savings_paise > 0
+        else ""
+    )
+    inv_note = (
+        f' <a href="/capture?tab=income" class="link-subtle">{pending_inv_count} pending invoice(s) excluded</a>'
+        if pending_inv_count
+        else ""
+    )
+
+    promise_row = (
+        f'<a href="/review?tab=promise" class="strip-link">'
+        f'<span style="width:8px;height:8px;border-radius:50%;background:var(--forest);flex-shrink:0;margin:0 15px;"></span>'
+        f'<div class="strip-body"><div class="strip-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{e(promise["text"])}</div>'
+        f'<div class="strip-sub">{e(ui["this_week_promise"])}</div></div>'
+        f'<span class="strip-action">Open</span></a>'
+        if promise
+        else ""
+    )
+
+    goal_bar = (
+        f"""<div class="goal-anchor">
+          <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            <strong>{e(goal_summary)}</strong>
+          </div>
+          <span class="pill" style="flex-shrink:0;">{e(mode_info['label'])}</span>
+        </div>"""
+        if goal_summary
+        else ""
+    )
+
+    audio_btn_html = (
+        f'<button type="button" id="listenBtn" class="btn-quiet">{SPEAKER_SVG}<span>{e(ui["listen_brief"])}</span></button>'
+        if spec.bulbul_supported
+        else ""
+    )
+    audio_player_html = (
+        '<div id="audioStatus" class="micro" style="margin-bottom:4px;"></div>'
+        '<audio id="briefAudio" style="display:none;width:100%;margin-bottom:10px;" controls></audio>'
+        if spec.bulbul_supported
+        else f'<div class="micro" style="margin-bottom:8px;">{e(ui["brief_urdu_note"])}</div>'
+    )
+
+    accounts_map = {str(a["id"]): str(a["display_name"]) for a in accounts}
+    tx_lookup = {str(t["id"]): t for t in recent_txs}
+    audio_js = """
+    <script>
+    (function() {
+      const calcBtn = document.getElementById('calcToggleBtn');
+      const calcSheet = document.getElementById('calcSheet');
+      if (calcBtn && calcSheet) {
+        calcBtn.addEventListener('click', () => {
+          const open = calcSheet.hasAttribute('hidden');
+          if (open) calcSheet.removeAttribute('hidden');
+          else calcSheet.setAttribute('hidden', '');
+          calcBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+      }
+      const btn = document.getElementById('listenBtn');
+      const st = document.getElementById('audioStatus');
+      const player = document.getElementById('briefAudio');
+      if (!btn || !player) return;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        st.textContent = 'Generating audio brief...';
+        try {
+          const resp = await fetch('/brief/audio', { method: 'POST' });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            st.textContent = data.error || 'Audio brief unavailable.';
+            btn.disabled = false;
+            return;
+          }
+          player.src = 'data:' + (data.mime || 'audio/wav') + ';base64,' + data.audio_base64;
+          player.style.display = 'block';
+          player.play().catch(() => {});
+          st.textContent = '';
+        } catch (err) {
+          st.textContent = 'Could not reach the server. Try again.';
+        }
+        btn.disabled = false;
+      });
+    })();
+    </script>"""
+
+    overdue_banner = ""
+    if snap.get("is_inflow_overdue"):
+        cyc = int(snap.get("cycle_days") or 30)
+        overdue_banner = f"""
+        <div class="warn-callout" style="margin-bottom:12px;">
+          <div style="font-weight:600;margin-bottom:8px;">Has your money arrived? Until you tell me, I'm spreading this over {cyc} days.</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <a href="/capture?tab=income" class="btn-chip primary" style="text-decoration:none;">Add money received</a>
+            <form action="/profile/inflow-date" method="post" style="display:flex;gap:6px;align-items:center;">
+              <input name="next_inflow_date" type="date" value="{e(str(profile['next_inflow_date']))}" aria-label="Change date" style="height:32px;padding:0 8px;width:auto;" required>
+              <button type="submit" class="btn-chip">Change date</button>
+            </form>
+          </div>
+        </div>"""
+
+    sweep_card_html = ""
+    if yesterday_leftover:
+        amt_s = format_inr(yesterday_leftover["amount_paise"])
+        before_s = format_inr(yesterday_leftover["before_daily_paise"])
+        after_s = format_inr(yesterday_leftover["after_daily_paise"])
+        sweep_card_html = f"""
+        <div class="sweep-card">
+          <div class="open-row-top">
+            <strong>Set aside {e(amt_s)}?</strong>
+            <span class="micro">Leftover yesterday</span>
+          </div>
+          <div class="micro" style="margin-bottom:8px;">Your daily number goes from {e(before_s)} to {e(after_s)}.</div>
+          <form action="/goal/sweep" method="post">
+            <input type="hidden" name="for_date_iso" value="{e(yesterday_leftover['for_date_iso'])}">
+            <button type="submit" class="btn-chip primary">Move {e(amt_s)} to Set aside</button>
+          </form>
+        </div>"""
+
+    due_waits_html = ""
+    if due_waits:
+        wait_cards = []
+        for w in due_waits:
+            w_amt_rupees = paise_to_input(int(w["amount_paise"]))
+            buy_url = f"/buy/confirm?amount={quote(w_amt_rupees)}&item={quote(str(w['item_name']))}&wait_id={quote(str(w['id']))}"
+            wait_cards.append(
+                f"""<div class="open-row">
+                  <div class="open-row-top">
+                    <span><strong>{e(w['item_name'])}</strong> ({e(format_inr(int(w['amount_paise'])))})</span>
+                    <span class="micro">Asked 2 days ago</span>
+                  </div>
+                  <div class="chip-row">
+                    <a href="{buy_url}" class="btn-chip primary" style="text-decoration:none;">Buy</a>
+                    <form class="inline" action="/buy/skip" method="post">
+                      <input type="hidden" name="item_name" value="{e(w['item_name'])}">
+                      <input type="hidden" name="amount" value="{e(w_amt_rupees)}">
+                      <input type="hidden" name="wait_id" value="{e(w['id'])}">
+                      <button type="submit" class="btn-chip">Skip</button>
+                    </form>
+                  </div>
+                </div>"""
+            )
+        due_waits_html = f'<section><div class="section-head"><h2 class="section-title">Waiting purchases</h2></div><div class="group-card">{"".join(wait_cards)}</div></section>'
+
+    skipped_note = (
+        f'<a href="/buy" class="link-subtle">{e(format_inr(skipped_total))} you chose not to spend</a>'
+        if skipped_total > 0
+        else ""
+    )
+    meta_strip_html = (
+        f'<div class="meta-strip">{savings_note}{skipped_note}</div>'
+        if (savings_note or skipped_note)
+        else ""
+    )
+
+    calc_rows_html = [
+        f'<div class="calc-row"><span>Starting spending balance</span><strong>{e(format_inr(start_bal))}</strong></div>'
+    ]
+    if snap["set_aside_paise"] > 0:
+        calc_rows_html.append(
+            f'<div class="calc-row is-deduct"><span>Set aside</span><span class="num">− {e(format_inr(snap["set_aside_paise"]))}</span></div>'
+        )
+    if snap["committed_bills_paise"] > 0:
+        calc_rows_html.append(
+            f'<div class="calc-row is-deduct"><span>Unpaid bills before payday</span><span class="num">− {e(format_inr(snap["committed_bills_paise"]))}</span></div>'
+        )
+    if snap["unbilled_cc_paise"] > 0:
+        calc_rows_html.append(
+            f'<div class="calc-row is-deduct"><span>Unbilled card spends</span><span class="num">− {e(format_inr(snap["unbilled_cc_paise"]))}</span></div>'
+        )
+    calc_rows_html.append(
+        f'<div class="calc-row is-subtotal"><span>Available to spread</span><strong>{e(format_inr(pool_start_val))}</strong></div>'
+    )
+    calc_rows_html.append(
+        f'<div class="calc-row"><span>Divided by {view.days_remaining} {day_word}</span><strong>{e(format_inr(view.opening_allowed_paise))} / day</strong></div>'
+    )
+    if view.spent_today_paise > 0:
+        calc_rows_html.append(
+            f'<div class="calc-row is-deduct"><span>Spent today</span><span class="num">− {e(format_inr(view.spent_today_paise))}</span></div>'
+        )
+    final_cls = "calc-row is-final is-over" if view.is_over else "calc-row is-final"
+    final_lbl = "Over today" if view.is_over else "Left for today"
+    final_val = f"− {format_inr(abs(view.remaining_today_paise))}" if view.is_over else format_inr(view.remaining_today_paise)
+    calc_rows_html.append(
+        f'<div class="{final_cls}"><span>{final_lbl}</span><strong>{e(final_val)}</strong></div>'
+    )
+    calc_panel_html = f"""
+      <div id="calcSheet" class="calc-sheet" hidden>
+        {"".join(calc_rows_html)}
+        <div class="calc-summary-line">{e(calc_line)}</div>
+        <div class="calc-foot-note">{e(ui['safe_guide'])} {e(mode_info['note'])}{inv_note}</div>
+      </div>"""
+    chevron_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
+
+    body = f"""
+    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/")}
+    {notice}
+    {overdue_banner}
+
+    <section>
+      {render_allowance_ruler(
+          opening_paise=view.opening_allowed_paise,
+          spent_paise=view.spent_today_paise,
+          remaining_paise=view.remaining_today_paise,
+          is_over=view.is_over,
+          kicker=kicker_txt,
+          value_text=val_txt,
+          sub_text=sub_txt,
+          fixed_label=ui['fixed_label'],
+          spent_label=ui['spent_label'],
+          fixed_value=format_inr(view.opening_allowed_paise),
+          spent_value=format_inr(view.spent_today_paise),
+      )}
+      <div class="hero-meta-row">
+        {audio_btn_html}
+        <button type="button" id="calcToggleBtn" class="calc-toggle" aria-expanded="false" aria-controls="calcSheet">
+          <span>How this is calculated</span>{chevron_svg}
+        </button>
+      </div>
+      {calc_panel_html}
+      {audio_player_html}
+    </section>
+
+    <section>
+      <div class="metric-row">
+        <a href="/review?tab=balances" class="metric-link">
+          <div class="money-k">{e(ui['spending_pool'])}</div>
+          <div class="money-v">{e(format_inr(snap['spending_balance_paise']))}</div>
+          <div class="money-note">{e(pool_sub)}</div>
+        </a>
+        <a href="/review?tab=bills" class="metric-link">
+          <div class="money-k">{e(ui['set_aside'])}</div>
+          <div class="money-v">{e(format_inr(snap['set_aside_paise']))}</div>
+          <div class="money-note">{e(aside_sub)}</div>
+          {goal_progress_html}
+        </a>
+      </div>
+      {sweep_card_html}
+      {meta_strip_html}
+      {goal_bar}
+
+      <a href="/review?tab=balances" class="strip-link">
+        {render_mini_ring(accounted['percent'])}
+        <div class="strip-body">
+          <div class="strip-title">{e(accounted['label'])}</div>
+          <div class="strip-sub">{e(oldest_txt)}</div>
+        </div>
+        <span class="strip-action">{e(ui['check_balances_cta'])}</span>
+      </a>
+      {promise_row}
+    </section>
+
+    {due_waits_html}
+    {_render_grouped_reviews(accounts, review_txs, ui, tx_lookup)}
+
+    <section>
+      <div class="section-head">
+        <h2 class="section-title">{e(ui['tx_history'])}</h2>
+        <a class="link-subtle" href="/review?tab=insights">{e(ui['tab_insights'])}</a>
+      </div>
+      {_render_date_grouped_activity(recent_txs, accounts_map)}
+    </section>
+    {f'<div class="disclosure-body" style="margin-top:14px;">{e(brief_en)}</div>' if not spec.bulbul_supported else ''}
+    """
+    return render_page(
+        "Lasto",
+        body,
+        active_tab="home",
+        is_demo=bool(profile["is_demo"]),
+        display_lang=lang,
+        ui=ui,
+        extra_script=audio_js,
+    )
+
+
+@router.post("/brief/audio")
+async def brief_audio(request: Request) -> JSONResponse:
+    with get_conn() as conn:
+        token, profile = get_session_profile(conn, request)
+        if profile is None:
+            return JSONResponse({"ok": False, "error": "Complete setup first."}, status_code=400)
+        lang = get_active_display_lang(conn, profile, session_token=token)
+        spec = get_lang_spec(lang)
+        if not spec.bulbul_supported:
+            return JSONResponse({"ok": False, "error": f"Audio brief is unavailable for {spec.name}."}, status_code=400)
+        if not sarvam_configured():
+            return JSONResponse({"ok": False, "error": "Add SARVAM_API_KEY in .env.local to generate audio."}, status_code=400)
+        allowed, quota_err = consume_sarvam_quota(conn, client_ip(request), units=1)
+        if not allowed:
+            return JSONResponse({"ok": False, "error": quota_err}, status_code=429)
+        snap = get_or_lock_today_snapshot(conn, profile)
+        accounted = get_money_accounted_for(conn, profile)
+        facts = load_tx_facts(conn, str(profile["id"]))
+        worth_sum = compute_worth_it_summary(facts)
+        brief_en = build_spoken_daily_brief(
+            opening_allowed_paise=snap["view"].opening_allowed_paise,
+            remaining_today_paise=snap["view"].remaining_today_paise,
+            is_over=snap["view"].is_over,
+            tomorrow_preview_paise=snap["view"].tomorrow_preview_paise,
+            days_remaining=snap["view"].days_remaining,
+            unpaid_bills_paise=snap["committed_bills_paise"],
+            not_worth_total_paise=worth_sum["not_worth_total_paise"],
+            accounted_label=str(accounted["label"]),
+        )
+        spoken_text = await translate_and_cache(conn, brief_en, target_lang=lang, source_lang="en-IN", has_key=True)
+    res = await synthesize_speech_bulbul(spoken_text, language_code=lang)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=502)
+    return JSONResponse({**res, "text_preview": spoken_text})
+
+
+@router.post("/accounts/{account_id}/classify")
+async def classify_account(request: Request, account_id: str, account_type: str = Form(...)) -> RedirectResponse:
+    if account_type not in {"spending", "savings", "credit_card", "cash_pocket", "upi_lite_pocket"}:
+        raise HTTPException(status_code=400, detail="Invalid account type")
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        cur = conn.execute(
+            "UPDATE accounts SET account_type = ?, needs_classification = 0 WHERE id = ? AND profile_id = ?",
+            (account_type, account_id, profile["id"]),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Account not found")
+        conn.commit()
+    return RedirectResponse(url="/?msg=saved", status_code=303)
+
+
+@router.post("/transactions/{tx_id}/resolve")
+async def resolve_transaction(request: Request, tx_id: str, action: str = Form(...)) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        owned = conn.execute(
+            "SELECT id FROM transactions WHERE id = ? AND profile_id = ?",
+            (tx_id, profile["id"]),
+        ).fetchone()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        if action == "keep_both":
+            conn.execute("UPDATE transactions SET needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        elif action in {"merge_drop", "same_purchase"}:
+            dup_row = conn.execute(
+                "SELECT * FROM transactions WHERE id = ? AND profile_id = ?",
+                (tx_id, profile["id"]),
+            ).fetchone()
+            keep_id = str(dup_row["review_ref_id"]) if dup_row and dup_row["review_ref_id"] else ""
+            keep_row = (
+                conn.execute(
+                    "SELECT * FROM transactions WHERE id = ? AND profile_id = ?",
+                    (keep_id, profile["id"]),
+                ).fetchone()
+                if keep_id
+                else None
+            )
+            if dup_row is not None and keep_row is not None:
+                # Copy over UTR, account, receipt, time, and confidence from the screenshot onto the kept row.
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET utr = COALESCE(NULLIF(utr, ''), ?),
+                        account_id = COALESCE(account_id, ?),
+                        receipt_file_path = COALESCE(NULLIF(receipt_file_path, ''), ?),
+                        tx_time_hhmm = COALESCE(NULLIF(tx_time_hhmm, ''), ?),
+                        confidence_json = COALESCE(NULLIF(confidence_json, ''), ?),
+                        needs_review_reason = CASE WHEN review_ref_id = ? THEN NULL ELSE needs_review_reason END
+                    WHERE id = ? AND profile_id = ?
+                    """,
+                    (
+                        dup_row["utr"],
+                        dup_row["account_id"],
+                        dup_row["receipt_file_path"],
+                        dup_row["tx_time_hhmm"],
+                        dup_row["confidence_json"],
+                        tx_id,
+                        keep_id,
+                        profile["id"],
+                    ),
+                )
+                conn.execute(
+                    "UPDATE capture_jobs SET linked_tx_id = ?, tx_action = 'merged' WHERE linked_tx_id = ? AND profile_id = ?",
+                    (keep_id, tx_id, profile["id"]),
+                )
+            conn.execute("DELETE FROM transactions WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        elif action == "mark_transfer":
+            conn.execute("UPDATE transactions SET kind = 'transfer', needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        elif action == "mark_expense":
+            conn.execute("UPDATE transactions SET kind = 'expense', needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        elif action == "keep_income":
+            conn.execute("UPDATE transactions SET kind = 'income', needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        elif action.startswith("cat:"):
+            cat = action[4:]
+            if cat in {"Food", "Transport", "Bills", "Shopping", "Study", "Health", "Other"}:
+                conn.execute("UPDATE transactions SET category = ?, needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (cat, tx_id, profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/?msg=saved", status_code=303)
+
+
+@router.post("/profile/inflow-date")
+async def update_inflow_date(request: Request, next_inflow_date: str = Form(...)) -> RedirectResponse:
+    raw = next_inflow_date.strip()
+    try:
+        date.fromisoformat(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Enter a valid date (YYYY-MM-DD).") from exc
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        conn.execute(
+            "UPDATE profiles SET next_inflow_date = ? WHERE id = ?",
+            (raw, profile["id"]),
+        )
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/?msg=saved", status_code=303)
+
+
+@router.post("/transactions/{tx_id}/save-first")
+async def save_first_income(request: Request, tx_id: str, set_aside_add: str = Form(default="0")) -> RedirectResponse:
+    add_paise = parse_inr_to_paise(set_aside_add) or 0
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        tx = conn.execute(
+            "SELECT id, profile_id FROM transactions WHERE id = ? AND profile_id = ?",
+            (tx_id, profile["id"]),
+        ).fetchone()
+        if not tx:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        _, was_overdue = _days_until_with_status(
+            str(profile["next_inflow_date"]),
+            today_iso(),
+            int(profile["cycle_days"] or 30),
+        )
+        conn.execute(
+            "UPDATE profiles SET set_aside_paise = set_aside_paise + ? WHERE id = ?",
+            (add_paise, profile["id"]),
+        )
+        conn.execute(
+            "UPDATE transactions SET kind = 'income', needs_review_reason = NULL WHERE id = ? AND profile_id = ?",
+            (tx_id, profile["id"]),
+        )
+        if was_overdue:
+            recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/?msg=saved", status_code=303)
+
+
+@router.post("/transactions/{tx_id}/undo")
+async def undo_transaction(request: Request, tx_id: str) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        cur = conn.execute("DELETE FROM transactions WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        conn.commit()
+    return RedirectResponse(url="/?msg=undone", status_code=303)
+
+
+@router.post("/goal/sweep")
+async def sweep_yesterday_leftover(request: Request, for_date_iso: str = Form(default="")) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        snap = get_or_lock_today_snapshot(conn, profile)
+        leftover = get_yesterday_leftover(conn, profile, snap)
+        if not leftover or (for_date_iso and leftover["for_date_iso"] != for_date_iso):
+            return RedirectResponse(url="/", status_code=303)
+        sweep_id = "swp-" + uuid.uuid4().hex[:8]
+        amt = int(leftover["amount_paise"])
+        conn.execute(
+            """
+            INSERT INTO goal_sweeps(id, profile_id, for_date_iso, amount_paise, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (sweep_id, profile["id"], leftover["for_date_iso"], amt, _now_iso()),
+        )
+        conn.execute(
+            "UPDATE profiles SET set_aside_paise = set_aside_paise + ? WHERE id = ?",
+            (amt, profile["id"]),
+        )
+        conn.commit()
+    return RedirectResponse(
+        url=f"/?msg=swept&undo_sweep={sweep_id}&logged_amt={quote(format_inr(amt))}",
+        status_code=303,
+    )
+
+
+@router.post("/goal/sweep/{sweep_id}/undo")
+async def undo_goal_sweep(request: Request, sweep_id: str) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        row = conn.execute(
+            "SELECT id, amount_paise FROM goal_sweeps WHERE id = ? AND profile_id = ?",
+            (sweep_id, profile["id"]),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Sweep not found")
+        amt = int(row["amount_paise"])
+        conn.execute(
+            "UPDATE profiles SET set_aside_paise = MAX(0, set_aside_paise - ?) WHERE id = ?",
+            (amt, profile["id"]),
+        )
+        conn.execute("DELETE FROM goal_sweeps WHERE id = ? AND profile_id = ?", (sweep_id, profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/?msg=sweep_undone", status_code=303)

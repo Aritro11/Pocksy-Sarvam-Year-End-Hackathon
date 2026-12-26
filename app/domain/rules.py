@@ -43,17 +43,32 @@ def check_duplicate(
     return ("none", None)
 
 
-def name_matches_user(payee: str, user_name: str) -> bool:
-    """Return True if payee likely matches the user's own name (possible transfer to unknown account)."""
+def name_match_level(payee: str, user_name: str) -> str:
+    """Classify payee-vs-user name similarity: 'exact', 'partial', or 'none'.
+
+    - 'exact': matches the existing deterministic rule (e.g. 'ARITRO HALDER' vs 'Aritro Halder').
+    - 'partial': shares at least one 3+ char token (e.g. 'A HALDER' vs 'Aritro Halder').
+    - 'none': no shared name token (skip Prism, treat as spending).
+    """
     if not payee or not user_name:
-        return False
+        return "none"
     p_tokens = {t for t in re.findall(r"[a-z]+", payee.lower()) if len(t) >= 3}
     u_tokens = {t for t in re.findall(r"[a-z]+", user_name.lower()) if len(t) >= 3}
-    if not u_tokens:
-        return False
-    if len(u_tokens) >= 2:
-        return len(p_tokens & u_tokens) >= 2
-    return bool(p_tokens & u_tokens)
+    if not u_tokens or not p_tokens:
+        return "none"
+    overlap = p_tokens & u_tokens
+    if not overlap:
+        return "none"
+    if len(u_tokens) >= 2 and len(overlap) >= 2:
+        return "exact"
+    if len(u_tokens) == 1 and overlap:
+        return "exact"
+    return "partial"
+
+
+def name_matches_user(payee: str, user_name: str) -> bool:
+    """Return True if payee likely matches the user's own name (possible transfer to unknown account)."""
+    return name_match_level(payee, user_name) == "exact"
 
 
 def find_matching_self_transfer(

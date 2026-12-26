@@ -116,3 +116,31 @@ def parse_receipt_datetime(raw: str | None, *, fallback_date_iso: str) -> str:
         except ValueError:
             continue
     return fallback_date_iso
+
+
+def extract_time_hhmm(raw: str | None) -> str | None:
+    """Extract 24-hour HH:MM from receipt timestamp strings when present."""
+    if not raw:
+        return None
+    cleaned = re.sub(r"\s+", " ", raw.strip())
+    cleaned_upper = re.sub(r"\b(am|pm)\b", lambda m: m.group(1).upper(), cleaned, flags=re.IGNORECASE)
+    for fmt in _DATE_FORMATS:
+        if "%H" in fmt or "%I" in fmt:
+            try:
+                dt = datetime.strptime(cleaned_upper, fmt)
+                return dt.strftime("%H:%M")
+            except ValueError:
+                continue
+    m = re.search(r"\b(\d{1,2}):(\d{2})\s*(am|pm)?\b", cleaned, re.IGNORECASE)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    ampm = (m.group(3) or "").lower()
+    if ampm == "pm" and hh < 12:
+        hh += 12
+    elif ampm == "am" and hh == 12:
+        hh = 0
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return None
