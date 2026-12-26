@@ -204,7 +204,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
 
     notice_html = f'<div class="toast"><span>{e(note)}</span></div>' if note else ""
     skipped_bar = (
-        f'<div class="open-row" style="margin:12px 0;"><div class="open-row-top"><strong>{e(format_inr(skipped_total))} you chose not to spend</strong><span class="micro">Separate from Set aside</span></div></div>'
+        f'<div class="group-card" style="margin-top:14px;"><div class="open-row"><div class="open-row-top" style="margin-bottom:0;"><strong>{e(format_inr(skipped_total))} you chose not to spend</strong><span class="micro">Not in Set aside</span></div></div></div>'
         if skipped_total > 0
         else ""
     )
@@ -229,7 +229,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
                   </div>
                 </div>"""
             )
-        wait_rows_html = f'<div class="section-head"><h2 class="section-title">Waiting list</h2></div>{"".join(rows)}'
+        wait_rows_html = f'<div class="section-head"><h2 class="section-title">Waiting list</h2></div><div class="group-card">{"".join(rows)}</div>'
 
     init_buy_href = f"/buy/confirm?amount={quote(amount)}&item={quote(item)}"
 

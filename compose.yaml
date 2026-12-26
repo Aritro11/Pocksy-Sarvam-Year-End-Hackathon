@@ -1,0 +1,32 @@
+services:
+  lasto:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      LASTO_DATA_DIR: /data
+    volumes:
+      - lasto_data:/data
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - lasto
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LASTO_DOMAIN: ${LASTO_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  lasto_data:
+  caddy_data:
+  caddy_config:

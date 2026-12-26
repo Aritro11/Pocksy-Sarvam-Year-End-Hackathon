@@ -277,12 +277,12 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
       <form action="/capture/sample-receipt" method="post" style="margin-top:8px;">
         <button type="submit" class="btn-secondary">{e(ui['try_sample_receipt'])}</button>
       </form>
-      <div class="micro" style="text-align:center;margin-top:6px;">Runs Document AI and Prism on a synthetic UPI receipt with no personal data.</div>
-      {f'<div class="section-head"><h2 class="section-title">Recent scans</h2></div>{jobs_html}' if jobs_html else ''}
+      <div class="micro" style="text-align:center;margin-top:6px;">Uses a synthetic UPI receipt (no personal data).</div>
+      {f'<div class="section-head"><h2 class="section-title">Recent scans</h2></div><div class="group-card">{jobs_html}</div>' if jobs_html else ''}
     </div>
 
     <div id="pane-voice" class="{_pane('voice')}">
-      <div class="guide-line" style="text-align:center;">{e(ui['voice_guide'])} Saved entries normalize to <strong>{e(spec.name)}</strong>.</div>
+      <div class="guide-line" style="text-align:center;">{e(ui['voice_guide'])} Saved in <strong>{e(spec.name)}</strong>.</div>
       <div style="margin-bottom:8px;">
         <label for="spokenLang">Spoken language</label>
         <select id="spokenLang">{spoken_opts}</select>
@@ -310,7 +310,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
     </div>
 
     <div id="pane-csv" class="{_pane('csv')}">
-      <div class="guide-line">Exact UTR matches merge automatically. Unmatched amount and date rows ask before merging.</div>
+      <div class="guide-line">Exact UTR matches merge automatically.</div>
       <form action="/capture/statement" method="post" enctype="multipart/form-data">
         <label class="drop-label" for="csvFile">
           <div class="drop-icon">{csv_svg}</div>
@@ -321,11 +321,11 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
         <button type="submit" class="btn-primary" style="margin-top:12px;">Import CSV statement</button>
       </form>
 
-      <div class="or-line">Or upload a PDF bank statement</div>
+      <div class="or-line">Or PDF statement</div>
       <form action="/capture/pdf-statement" method="post" enctype="multipart/form-data">
         <label class="drop-label" for="pdfStmtFile" style="padding:18px 16px;">
           <span class="drop-title" id="pdfStmtFileName">Choose multi-page PDF statement</span>
-          <span class="drop-sub">Extracts table rows and checks Opening + Credits minus Debits equals Closing.</span>
+          <span class="drop-sub">Checks opening + credits − debits = closing.</span>
         </label>
         <input id="pdfStmtFile" class="file-hidden" type="file" name="statement_pdf" data-file-label="pdfStmtFileName" accept="application/pdf" required>
         <button type="submit" class="btn-secondary" style="margin-top:10px;">Extract PDF statement</button>
@@ -333,7 +333,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
     </div>
 
     <div id="pane-income" class="{_pane('income')}">
-      <div class="guide-line">Only confirmed credits enter your pool. Choose any amount to set aside before spending.</div>
+      <div class="guide-line">Only confirmed credits enter your pool.</div>
       <form action="/capture/income" method="post">
         <div class="grid-2">
           <div>
@@ -361,8 +361,8 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
       </form>
 
       <div class="section-head"><h2 class="section-title">{e(ui['pending_invoices'])}</h2></div>
-      <div class="micro" style="margin-bottom:6px;">Tracked separately and excluded from Safe today until marked received.</div>
-      {inv_html or '<div class="micro" style="padding:6px 0;">No pending invoices tracked.</div>'}
+      <div class="micro" style="margin-bottom:6px;">Excluded until marked received.</div>
+      {f'<div class="group-card">{inv_html}</div>' if inv_html else '<div class="micro" style="padding:6px 0;">No pending invoices.</div>'}
       <form action="/capture/invoice" method="post" style="margin-top:10px;">
         <div class="grid-2">
           <input name="client_name" type="text" placeholder="Client or source" required>

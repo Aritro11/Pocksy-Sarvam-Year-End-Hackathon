@@ -152,18 +152,18 @@ async def onboarding_page(request: Request) -> HTMLResponse:
       </div>
       <h1 style="font-size:21px;line-height:1.3;margin:14px 0 10px;">Know what you can spend today without running out before payday.</h1>
       <ul class="intro-points">
-        <li>Fixed morning daily allowance across pooled accounts and upcoming bills</li>
-        <li>Receipt, voice, statement, and text capture across 11 Indian languages</li>
-        <li>Instant purchase comparisons showing what a buy costs each day</li>
+        <li>Morning daily limit across accounts and bills</li>
+        <li>Receipt, voice, and statement capture in 11 languages</li>
+        <li>Buy, Wait, or Skip comparisons before you spend</li>
       </ul>
       <form action="/demo/start" method="post">
         <button type="submit" class="btn-primary">Try Live Demo</button>
       </form>
-      <div class="micro" style="text-align:center;margin-top:7px;">Loads sample accounts, bills, and transactions in your own browser session.</div>
+      <div class="micro" style="text-align:center;margin-top:7px;">Sample ledger in your own browser session.</div>
     </section>
 
-    <div class="or-line">Or set up your own ledger</div>
-    <div class="micro" style="text-align:center;margin:4px 0 10px;">Your ledger is tied to this browser. Clearing browser data or switching devices loses access to this profile.</div>
+    <div class="or-line">Or start fresh</div>
+    <div class="micro" style="text-align:center;margin:2px 0 10px;">Tied to this browser. Clearing data or switching devices loses access.</div>
 
     <form action="/onboarding" method="post">
       <div class="form-section" style="padding-top:4px;">

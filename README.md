@@ -114,7 +114,6 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 Open `http://127.0.0.1:8000` and tap **Try Live Demo** to explore pooled accounts, upcoming bills, Slice Card rail handling, `Worth it?` leak analysis, recurring detection, SVG cycle pacing, and the **Try sample receipt** button.
 
 ### Run Tests
-
 ```bash
 uv run pytest -v
 ```

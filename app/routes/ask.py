@@ -74,7 +74,7 @@ def _render_ask_shell(
     </form>
     <div id="askVoiceResult"></div>
     {result_html}
-    <div class="foot-note">Read-only ledger answers with no buying or investment advice.</div>
+    <div class="foot-note">Read-only answers from your ledger.</div>
     """
     ask_js = """
     <script>

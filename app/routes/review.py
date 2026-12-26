@@ -356,7 +356,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     <div id="pane-balances" class="{_pane('balances')}">
       <div class="guide-line">{e(ui['balances_guide'])}</div>
       <form action="/review/balances" method="post">
-        {acc_rows}
+        <div class="group-card">{acc_rows}</div>
         <div class="pool-sum">
           <span>Pooled total</span>
           <strong id="poolSumVal">{e(format_inr(snap['spending_balance_paise']))}</strong>
@@ -369,7 +369,6 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
 
     <div id="pane-bills" class="{_pane('bills')}">
-      <div class="guide-line">Unpaid bills due before next inflow are held out of Safe today automatically.</div>
       <div class="goal-anchor" style="margin-bottom:10px;">
         <div><strong>{e(goal_summary)}</strong><div class="micro">{e(mode_info['note'])}</div></div>
         <span class="pill">{e(mode_info['label'])}</span>
@@ -398,10 +397,10 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
       </form>
 
       <div class="section-head"><h2 class="section-title">Goal sweeps</h2></div>
-      {sweeps_html}
+      <div class="group-card">{sweeps_html}</div>
 
       <div class="section-head"><h2 class="section-title">{e(ui['bills_reserved'])}</h2><span class="micro">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
-      {bills_html}
+      <div class="group-card">{bills_html}</div>
       <form action="/review/bills" method="post" style="margin-top:12px;">
         <div class="grid-2">
           <input name="name" type="text" placeholder="Rent, Wi-Fi, or mess" required>
@@ -421,13 +420,13 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         <span>Weekday <strong>{e(format_inr(int(pacing.get('weekday_paise') or 0)))}</strong></span>
         <span>Weekend <strong>{e(format_inr(int(pacing.get('weekend_paise') or 0)))}</strong></span>
       </div>
-      <div class="micro" style="margin-bottom:14px;">Dashed line shows even pace. Solid line shows actual cumulative spend.</div>
+      <div class="micro" style="margin-bottom:14px;">Dashed: even pace. Solid: actual spend.</div>
 
       <div class="section-head"><h2 class="section-title">By category</h2></div>
-      {cat_bars}
+      <div class="group-card" style="padding:10px 14px;">{cat_bars}</div>
 
       <div class="section-head"><h2 class="section-title">{e(ui['recurring_title'])}</h2></div>
-      {rec_html}
+      <div class="group-card">{rec_html}</div>
     </div>
 
     <div id="pane-promise" class="{_pane('promise')}">

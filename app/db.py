@@ -29,7 +29,7 @@ from app.domain.rules import (
 from app.i18n import DEFAULT_LANG, normalize_lang_code
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT_DIR / "data"
+DATA_DIR = Path(os.getenv("LASTO_DATA_DIR", str(ROOT_DIR / "data")))
 UPLOADS_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "lasto.db"
 
