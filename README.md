@@ -3,7 +3,7 @@
 **Make your money last.**  
 A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon.
 
-> **Live demo:** Cloudflare HTTPS tunnel URL shared during review / testing (see setup below to run locally).  
+> **Live demo:** https://pocksy.duckdns.org  
 > **Core principle:** **Zero AI in financial arithmetic.** AI is used strictly for *perception, translation, speech, and read-only tool-backed phrasing*. Every rupee, allowance, bill deduction, reconciliation check, and `Buy?` simulation uses exact integer `paise` math in `app/domain/`.
 
 ---

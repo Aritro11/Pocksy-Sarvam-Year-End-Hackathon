@@ -117,7 +117,7 @@ def topbar(right_html: str = "", *, display_lang: str = "en-IN", next_url: str =
     <header class="topbar">
       <a href="/" class="brand">
         <span class="brand-icon">{LOGO_SVG}</span>
-        <span class="brand-title">Pocksy</span>
+        <span class="brand-wordmark">Pocksy<span class="brand-dot">.</span></span>
       </a>
       <div class="topbar-right">
         {render_lang_picker(display_lang, next_url)}

@@ -10,7 +10,7 @@ from app.i18n import get_lang_spec, get_ui_strings
 from app.routes.common import MAX_UPLOAD_BYTES, client_ip, get_session_profile, sarvam_configured, topbar, user_avatar_link
 from app.sarvam_client import synthesize_speech_bulbul
 from app.services import ask_pocksy, ask_pocksy_voice
-from app.ui import SPEAKER_SVG, e, render_page
+from app.ui import SPEAKER_SVG, SPARKLE_SVG, e, render_page, render_sarvam_engine_strip
 
 router = APIRouter()
 
@@ -40,12 +40,15 @@ def _render_ask_shell(
             else f'<div class="micro" style="margin-top:8px;">Audio reply is unavailable for {e(spec.name)}.</div>'
         )
         result_html = f"""
-        <div class="ask-answer" id="askAnswerBox">
-          <div class="micro" style="margin-bottom:6px;">{e(question)}</div>
-          <div id="askAnswerText">{e(answer)}</div>
-          {play_btn}
-          {tools_row}
-          <div class="micro" style="margin-top:8px;">Answer built from your ledger figures.</div>
+        <div class="chat-thread" id="askAnswerBox">
+          <div class="bubble-user">{e(question)}</div>
+          <div class="ask-answer">
+            <div class="mono-label" style="color:var(--indigo-700);margin-bottom:6px;display:flex;align-items:center;gap:5px;"><span class="sparkle-ico">{SPARKLE_SVG}</span>Pocksy ledger reply</div>
+            <div id="askAnswerText">{e(answer)}</div>
+            {play_btn}
+            {tools_row}
+            <div class="micro" style="margin-top:8px;">Answer built from your ledger figures.</div>
+          </div>
         </div>"""
 
     key_note = "" if sarvam_configured() else '<div class="warn-callout">Add SARVAM_API_KEY in .env.local to ask questions live.</div>'
@@ -53,28 +56,59 @@ def _render_ask_shell(
 
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/ask")}
-    <h1>{e(ui['ask_title'])}</h1>
+    <div class="page-head">
+      <h1>{e(ui['ask_title'])}</h1>
+      <span class="pill">Read-only</span>
+    </div>
     <div class="guide-line">{e(ui['ask_guide'])}</div>
     {key_note}
 
-    <form action="/ask" method="post">
-      <input id="askInput" type="text" name="question" value="{e(question)}" placeholder="{e(ui['ask_placeholder'])}" required>
-      <div class="chip-row" style="margin-top:10px;">
-        <button type="button" class="btn-chip" data-q="How much is Safe today and why?">Safe today breakdown</button>
-        <button type="button" class="btn-chip" data-q="Is mahine food pe kitna gaya?">Food spend (Hinglish)</button>
-        <button type="button" class="btn-chip" data-q="What did I mark not worth it?">Not worth it leaks</button>
-        <button type="button" class="btn-chip" data-q="2000 ke shoes le sakta hoon?">Simulate ₹2,000 buy</button>
-        <button type="button" class="btn-chip" data-q="List recurring spends and upcoming bills">Bills and recurring</button>
-      </div>
-      <div style="display:flex;gap:8px;margin-top:14px;">
-        <button type="submit" class="btn-primary" style="flex:1;">{e(ui['ask_btn'])}</button>
-        <button type="button" id="askMicBtn" class="btn-secondary" style="width:auto;padding:0 14px;display:inline-flex;align-items:center;gap:6px;" aria-label="Ask by voice">{mic_svg}<span id="askMicLabel">Voice</span></button>
-      </div>
-      <div id="askVoiceStatus" class="micro" style="margin-top:6px;"></div>
-    </form>
+    <div class="ask-stage">
+      <form action="/ask" method="post">
+        <label for="askInput" class="mono-label" style="margin-bottom:6px;">Ask in any of 11 supported languages</label>
+        <input id="askInput" type="text" name="question" value="{e(question)}" placeholder="{e(ui['ask_placeholder'])}" required>
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button type="submit" class="btn-primary" style="flex:1;">{e(ui['ask_btn'])}</button>
+          <button type="button" id="askMicBtn" class="btn-secondary" style="width:auto;padding:0 18px;" aria-label="Ask by voice">{mic_svg}<span id="askMicLabel">Voice</span></button>
+        </div>
+        <div id="askVoiceStatus" class="micro" style="margin-top:7px;"></div>
+      </form>
+    </div>
+
     <div id="askVoiceResult"></div>
     {result_html}
-    <div class="foot-note">Read-only answers from your ledger.</div>
+
+    <div class="section-head">
+      <div class="section-title-wrap">
+        <span class="section-index">01</span>
+        <h2 class="section-title">Quick questions</h2>
+      </div>
+    </div>
+    <div class="prompt-deck">
+      <button type="button" class="prompt-card" data-q="How much is Safe today and why?">
+        <span class="prompt-card-sub">Daily limit</span>
+        <span class="prompt-card-title">Safe today breakdown</span>
+      </button>
+      <button type="button" class="prompt-card" data-q="Is mahine food pe kitna gaya?">
+        <span class="prompt-card-sub">Hinglish</span>
+        <span class="prompt-card-title">Is mahine food pe kitna gaya?</span>
+      </button>
+      <button type="button" class="prompt-card" data-q="What did I mark not worth it?">
+        <span class="prompt-card-sub">Leaks</span>
+        <span class="prompt-card-title">Not worth it summary</span>
+      </button>
+      <button type="button" class="prompt-card" data-q="2000 ke shoes le sakta hoon?">
+        <span class="prompt-card-sub">Simulate</span>
+        <span class="prompt-card-title">Impact of ₹2,000 shoes</span>
+      </button>
+      <button type="button" class="prompt-card span-2" data-q="List recurring spends and upcoming bills">
+        <span class="prompt-card-sub">Bills &amp; recurring</span>
+        <span class="prompt-card-title">Recurring spends and upcoming bills</span>
+      </button>
+    </div>
+
+    {render_sarvam_engine_strip()}
+    <div class="foot-note">Read-only answers filled from exact Python ledger tools.</div>
     """
     ask_js = """
     <script>
@@ -151,16 +185,16 @@ def _render_ask_shell(
                     return;
                   }
                   if (vStatus) vStatus.textContent = '';
+                  const thread = document.createElement('div');
+                  thread.className = 'chat-thread';
+                  const qDiv = document.createElement('div');
+                  qDiv.className = 'bubble-user';
+                  qDiv.textContent = data.transcript || '';
                   const box = document.createElement('div');
                   box.className = 'ask-answer';
-                  const qDiv = document.createElement('div');
-                  qDiv.className = 'micro';
-                  qDiv.style.marginBottom = '6px';
-                  qDiv.textContent = data.transcript || '';
                   const aDiv = document.createElement('div');
                   aDiv.id = 'voiceAnswerText';
                   aDiv.textContent = data.answer || '';
-                  box.appendChild(qDiv);
                   box.appendChild(aDiv);
                   if (data.audio_supported) {
                     const wrap = document.createElement('div');
@@ -168,8 +202,10 @@ def _render_ask_shell(
                     wrap.innerHTML = '<button type="button" id="voicePlayBtn" class="btn-quiet"><span>Play answer</span></button><div id="voiceAudioStatus" class="micro" style="margin-top:4px;"></div><audio id="voiceAudioPlayer" style="display:none;width:100%;margin-top:6px;" controls></audio>';
                     box.appendChild(wrap);
                   }
+                  thread.appendChild(qDiv);
+                  thread.appendChild(box);
                   vRes.innerHTML = '';
-                  vRes.appendChild(box);
+                  vRes.appendChild(thread);
                   bindPlayButton('voicePlayBtn', 'voiceAnswerText', 'voiceAudioStatus', 'voiceAudioPlayer');
                 } catch (err) {
                   if (vStatus) vStatus.textContent = 'Upload failed. Check connection.';
@@ -201,6 +237,8 @@ def _render_ask_shell(
         "Pocksy: Ask",
         body,
         active_tab="ask",
+        page_class="ask",
+        show_watermark=True,
         is_demo=bool(profile["is_demo"]),
         display_lang=lang,
         ui=ui,

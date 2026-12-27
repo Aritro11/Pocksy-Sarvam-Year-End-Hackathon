@@ -31,7 +31,7 @@ from app.domain.insights import (
 )
 from app.i18n import get_ui_strings
 from app.routes.common import friendly_age, friendly_date, get_session_profile, paise_to_input, topbar, user_avatar_link
-from app.ui import e, render_mini_ring, render_pacing_svg, render_page, upi_row_avatar
+from app.ui import ARCH_OVERLAY_SVG, SPARKLE_SVG, category_bar_class, e, render_mini_ring, render_pacing_svg, render_page, upi_row_avatar
 
 router = APIRouter()
 
@@ -94,19 +94,20 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         acct_title = f"{accounted['percent']}% accounted for"
         acct_sub = f"{gap_txt}, {oldest_txt.lower()}"
 
-    def _utab(key: str, label: str) -> str:
+    def _utab(key: str, label: str, badge_count: int = 0) -> str:
         cls = "utab active" if active == key else "utab"
-        return f'<button type="button" class="{cls}" data-tab="{key}">{e(label)}</button>'
+        badge = f'<span class="tab-badge">{badge_count}</span>' if badge_count else ""
+        return f'<button type="button" class="{cls}" data-tab="{key}">{e(label)}{badge}</button>'
 
     def _pane(key: str) -> str:
         return "pane active" if active == key else "pane"
 
-    rail_labels = {"spending": "Bank account", "upi_lite_pocket": "UPI Lite", "cash_pocket": "Cash pocket"}
+    rail_labels = {"spending": "Bank", "upi_lite_pocket": "UPI Lite", "cash_pocket": "Cash"}
     acc_rows = "".join(
         f"""<div class="bal-row">
           <div style="min-width:0;">
             <div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{e(a['display_name'])}</div>
-            <div class="micro">{e(rail_labels.get(str(a['account_type']), 'Account'))}, checked {e(friendly_age(a['balance_checked_at']).lower())}</div>
+            <div class="micro">{e(rail_labels.get(str(a['account_type']), 'Account'))} · {e(friendly_age(a['balance_checked_at'])) if not a['balance_checked_at'] else 'Checked ' + e(friendly_age(a['balance_checked_at']).lower())}</div>
           </div>
           <div class="bal-input-wrap">
             <span class="bal-prefix">₹</span>
@@ -130,7 +131,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     bills_html = "".join(
         f"""<div class="open-row">
           <div class="open-row-top">
-            <span style="{'text-decoration:line-through;color:var(--ink-3);' if int(b['is_paid']) else ''}"><strong>{e(b['name'])}</strong> <span class="micro">due {e(b['due_date_iso'])}</span></span>
+            <span style="{'text-decoration:line-through;color:var(--tx-3);' if int(b['is_paid']) else ''}"><strong>{e(b['name'])}</strong> <span class="micro" style="white-space:nowrap;">due {e(friendly_date(str(b['due_date_iso'])))}</span></span>
             <span class="num" style="font-weight:600;">{e(format_inr(int(b['amount_paise'])))}</span>
           </div>
           <div class="chip-row">
@@ -187,8 +188,8 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
 
     cat_bars = "".join(
         f"""<div class="cmp-row">
-          <div class="cmp-top"><span>{e(c['category'])} <span class="micro">({c['count']})</span></span><strong>{e(format_inr(c['total_paise']))} ({c['share_pct']}%)</strong></div>
-          <div class="cmp-track"><div class="cmp-bar" style="width:{max(4, c['share_pct'])}%"></div></div>
+          <div class="cmp-top"><span><strong>{e(c['category'])}</strong> <span class="micro">({c['count']})</span></span><strong>{e(format_inr(c['total_paise']))} <span class="micro">({c['share_pct']}%)</span></strong></div>
+          <div class="cmp-track"><div class="cmp-bar {category_bar_class(str(c['category']))}" style="width:{max(4, c['share_pct'])}%"></div></div>
         </div>"""
         for c in cat_rows
     ) or '<div class="empty">No categorized expenses yet.</div>'
@@ -199,7 +200,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             <span><strong>{e(r['payee'])}</strong> <span class="pill">{e(r['cadence'])}</span></span>
             <span class="num" style="font-weight:600;">{e(format_inr(r['amount_paise']))}</span>
           </div>
-          <div class="micro">Estimated {e(format_inr(r['monthly_est_paise']))} per month. Next expected around {e(r['next_due_iso'])}.</div>
+          <div class="micro">Estimated {e(format_inr(r['monthly_est_paise']))}/mo · Next around <span style="white-space:nowrap;">{e(friendly_date(str(r['next_due_iso'])))}</span></div>
         </div>"""
         for r in recurring
     ) or '<div class="micro" style="padding:8px 0;">No recurring patterns detected yet. Requires two or more entries 5 to 36 days apart.</div>'
@@ -208,18 +209,18 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     if worth_sum["not_worth_count"] > 0:
         items_li = "".join(f'<div class="micro" style="margin-top:4px;">{e(line)}</div>' for line in worth_sum["leak_lines"])
         promise_cta = (
-            f"""<form action="/promises/from-leak" method="post" style="margin-top:10px;">
+            f"""<form action="/promises/from-leak" method="post" style="margin-top:12px;">
               <input type="hidden" name="text" value="{e(worth_sum['suggested_promise'])}">
-              <button type="submit" class="btn-chip primary">Use as next week's promise: "{e(worth_sum['suggested_promise'])}"</button>
+              <button type="submit" class="btn-chip primary wrap-pill">Use as next week’s promise: “{e(worth_sum['suggested_promise'])}”</button>
             </form>"""
             if worth_sum["suggested_promise"]
             else ""
         )
         leak_lines_html = f"""
         <div class="leak-card">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;">
-            <strong style="color:var(--ochre);">{e(format_inr(worth_sum['not_worth_total_paise']))} marked not worth it</strong>
-            <span class="micro">{worth_sum['not_worth_count']} of {worth_sum['not_worth_count'] + worth_sum['worth_count']} rated</span>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+            <strong style="font-family:var(--font-display);font-size:19px;font-weight:500;color:var(--orange-900);">{e(format_inr(worth_sum['not_worth_total_paise']))} marked not worth it</strong>
+            <span class="pill warn">{worth_sum['not_worth_count']} of {worth_sum['not_worth_count'] + worth_sum['worth_count']} marked no</span>
           </div>
           {items_li}
           {promise_cta}
@@ -267,31 +268,31 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     if active_promise:
         p_progress = compute_promise_progress(str(active_promise["text"]), str(active_promise["week_start_iso"]), facts)
         promise_block = f"""
-        <div class="hero-sheet">
-          <div class="micro">{e(ui['this_week_promise'])}</div>
-          <div style="font-size:18px;font-weight:700;margin:4px 0 4px;line-height:1.3;">{e(active_promise['text'])}</div>
-          <div class="micro">{e(p_progress)}</div>
+        <div class="twilight-card">
+          <div class="hero-label"><span>{e(ui['this_week_promise'])}</span></div>
+          <div style="font-family:var(--font-display);font-size:24px;font-weight:500;margin:2px 0 6px;line-height:1.22;color:var(--tx-inverse);">{e(active_promise['text'])}</div>
+          <div style="font-size:12.5px;color:var(--tx-inverse-2);">{e(p_progress)}</div>
           <div class="outcome-bar">
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="kept">
-              <button type="submit" class="outcome-btn kept">{e(ui['kept'])}</button>
+              <button type="submit" class="outcome-btn kept" style="width:100%;">{e(ui['kept'])}</button>
             </form>
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="partial">
-              <button type="submit" class="outcome-btn partial">{e(ui['partial'])}</button>
+              <button type="submit" class="outcome-btn partial" style="width:100%;">{e(ui['partial'])}</button>
             </form>
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="missed">
-              <button type="submit" class="outcome-btn">{e(ui['missed'])}</button>
+              <button type="submit" class="outcome-btn" style="width:100%;">{e(ui['missed'])}</button>
             </form>
           </div>
         </div>"""
     else:
         promise_block = """
-        <form action="/promises" method="post" style="padding:6px 0 10px;">
+        <form action="/promises" method="post" class="group-card pad">
           <label for="promise_text">Next week's promise (one realistic habit)</label>
           <input id="promise_text" name="text" type="text" placeholder="Skip food orders after 10 PM" required>
-          <button type="submit" class="btn-primary" style="margin-top:10px;">Set promise</button>
+          <button type="submit" class="btn-primary" style="margin-top:12px;">Set promise</button>
         </form>"""
 
     past_html = ""
@@ -302,21 +303,11 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             f'<span class="micro" style="flex-shrink:0;">{e(str(p["outcome"]).capitalize())}</span></div>'
             for p in past_promises
         )
-        past_html = f'<div class="section-head"><h2 class="section-title">History</h2></div>{rows}'
+        past_html = f'<div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">History</h2></div></div><div class="group-card">{rows}</div>'
 
-    worth_tab_label = f"{ui['tab_worth']} ({len(unrated)})" if unrated else ui["tab_worth"]
     review_js = """
     <script>
     (function() {
-      const tabs = document.querySelectorAll('.utab');
-      const panes = document.querySelectorAll('.pane');
-      tabs.forEach(btn => {
-        btn.addEventListener('click', () => {
-          const target = btn.getAttribute('data-tab');
-          tabs.forEach(b => b.classList.toggle('active', b === btn));
-          panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + target));
-        });
-      });
       const inputs = document.querySelectorAll('.bal-live');
       const sumEl = document.getElementById('poolSumVal');
       function updateSum() {
@@ -334,27 +325,32 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
 
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/review")}
-    <h1>{e(ui['review_title'])}</h1>
+    <div class="page-head" style="margin-bottom:10px;">
+      <h1>{e(ui['review_title'])}</h1>
+    </div>
     {notice}
 
-    <div class="strip-link" style="padding:8px 0 12px;border-bottom:none;">
-      {render_mini_ring(accounted['percent'], size=40)}
-      <div class="strip-body">
-        <div class="strip-title">{e(acct_title)}</div>
-        <div class="strip-sub">{e(acct_sub)}</div>
+    <div class="twilight-card compact" style="display:flex;align-items:center;gap:14px;">
+      {render_mini_ring(accounted['percent'], size=44, on_dark=True)}
+      <div style="min-width:0;flex:1;">
+        <div class="mono-label" style="color:var(--tx-inverse-3);margin-bottom:2px;">Ledger reconciliation</div>
+        <div style="font-family:var(--font-display);font-size:20px;font-weight:500;line-height:1.15;color:var(--tx-inverse);">{e(acct_title)}</div>
+        <div style="font-size:12px;color:var(--tx-inverse-2);margin-top:2px;">{e(acct_sub)}</div>
       </div>
     </div>
 
-    <div class="underline-tabs" role="tablist">
-      {_utab("balances", ui["tab_balances"])}
-      {_utab("bills", ui["tab_bills"])}
-      {_utab("insights", ui["tab_insights"])}
-      {_utab("promise", ui["tab_promise"])}
-      {_utab("worth", worth_tab_label)}
+    <div class="tabs-shell">
+      <div class="underline-tabs" role="tablist">
+        {_utab("balances", ui["tab_balances"])}
+        {_utab("bills", ui["tab_bills"])}
+        {_utab("insights", ui["tab_insights"])}
+        {_utab("promise", ui["tab_promise"])}
+        {_utab("worth", ui["tab_worth"], len(unrated))}
+      </div>
     </div>
 
     <div id="pane-balances" class="{_pane('balances')}">
-      <div class="guide-line">{e(ui['balances_guide'])}</div>
+      <div class="guide-line" style="margin-top:0;">{e(ui['balances_guide'])}</div>
       <form action="/review/balances" method="post">
         <div class="group-card">{acc_rows}</div>
         <div class="pool-sum">
@@ -369,63 +365,71 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
 
     <div id="pane-bills" class="{_pane('bills')}">
-      <div class="goal-anchor" style="margin-bottom:10px;">
-        <div><strong>{e(goal_summary)}</strong><div class="micro">{e(mode_info['note'])}</div></div>
-        <span class="pill">{e(mode_info['label'])}</span>
+      <div class="goal-anchor" style="margin-top:0;flex-direction:column;align-items:stretch;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="sparkle-ico">{SPARKLE_SVG}</span><strong>{e(goal_summary)}</strong></span>
+          <span class="pill" style="flex-shrink:0;">{e(mode_info['label'])}</span>
+        </div>
+        <div class="micro">{e(mode_info['note'])}</div>
       </div>
-      {goal_bar_html}
-      <form action="/review/goal" method="post" style="margin:10px 0 18px;">
-        <div class="grid-2">
-          <div>
-            <label for="goal_label">Set aside label</label>
-            <input id="goal_label" name="set_aside_label" type="text" value="{e(target_label)}" placeholder="2-month cushion">
+      <div class="group-card pad">
+        {goal_bar_html}
+        <form action="/review/goal" method="post" style="margin-top:{'12px' if goal_bar_html else '0'};">
+          <div class="grid-2">
+            <div>
+              <label for="goal_label">Set aside label</label>
+              <input id="goal_label" name="set_aside_label" type="text" value="{e(target_label)}" placeholder="2-month cushion">
+            </div>
+            <div>
+              <label for="goal_target">Target (₹)</label>
+              <input id="goal_target" name="set_aside_target" type="text" inputmode="decimal" value="{e(paise_to_input(target_paise) if target_paise else '')}" placeholder="20000">
+            </div>
           </div>
-          <div>
-            <label for="goal_target">Target (₹)</label>
-            <input id="goal_target" name="set_aside_target" type="text" inputmode="decimal" value="{e(paise_to_input(target_paise) if target_paise else '')}" placeholder="20000">
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="goal_date">Target date</label>
+              <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
+            </div>
+            <div style="display:flex;align-items:flex-end;">
+              <button type="submit" class="btn-secondary" style="min-height:44px;width:100%;">Save target</button>
+            </div>
           </div>
-        </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <div>
-            <label for="goal_date">Target date</label>
-            <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
-          </div>
-          <div style="display:flex;align-items:flex-end;">
-            <button type="submit" class="btn-secondary" style="height:41px;width:100%;">Save target</button>
-          </div>
-        </div>
-      </form>
+        </form>
+      </div>
 
-      <div class="section-head"><h2 class="section-title">Goal sweeps</h2></div>
+      <div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">Goal sweeps</h2></div></div>
       <div class="group-card">{sweeps_html}</div>
 
-      <div class="section-head"><h2 class="section-title">{e(ui['bills_reserved'])}</h2><span class="micro">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
+      <div class="section-head"><div class="section-title-wrap"><span class="section-index">02</span><h2 class="section-title">{e(ui['bills_reserved'])}</h2></div><span class="pill pink">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
       <div class="group-card">{bills_html}</div>
-      <form action="/review/bills" method="post" style="margin-top:12px;">
+      <form action="/review/bills" method="post" class="group-card pad" style="margin-top:10px;">
         <div class="grid-2">
           <input name="name" type="text" placeholder="Rent, Wi-Fi, or mess" required>
           <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" required>
         </div>
         <div class="grid-2" style="margin-top:8px;">
           <input name="due_date_iso" type="date" value="{e(default_bill_due)}" required>
-          <button type="submit" class="btn-primary" style="height:41px;">Add bill</button>
+          <button type="submit" class="btn-primary" style="min-height:44px;">Add bill</button>
         </div>
       </form>
     </div>
 
     <div id="pane-insights" class="{_pane('insights')}">
-      <div class="section-head" style="margin-top:0;"><h2 class="section-title">{e(ui['pacing_title'])}</h2><span class="micro">{e(pacing['status'])}</span></div>
-      {render_pacing_svg(pacing)}
-      <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--ink-2);margin:2px 0 6px;">
-        <span>Weekday <strong>{e(format_inr(int(pacing.get('weekday_paise') or 0)))}</strong></span>
-        <span>Weekend <strong>{e(format_inr(int(pacing.get('weekend_paise') or 0)))}</strong></span>
+      <div class="section-head" style="margin-top:0;"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">{e(ui['pacing_title'])}</h2></div><span class="pill ok">{e(pacing['status'])}</span></div>
+      <div class="pacing-card">
+        {render_pacing_svg(pacing)}
+        <div class="pacing-legend">
+          <span><span class="legend-dot" style="background:#393cc1;"></span>Actual spend</span>
+          <span><span class="legend-dot" style="border-top:2px dashed #9ca3af;background:transparent;height:0;"></span>Even pace</span>
+          <span>Weekday <strong>{e(format_inr(int(pacing.get('weekday_paise') or 0)))}</strong></span>
+          <span>Weekend <strong>{e(format_inr(int(pacing.get('weekend_paise') or 0)))}</strong></span>
+        </div>
       </div>
-      <div class="micro" style="margin-bottom:14px;">Dashed: even pace. Solid: actual spend.</div>
 
-      <div class="section-head"><h2 class="section-title">By category</h2></div>
-      <div class="group-card" style="padding:10px 14px;">{cat_bars}</div>
+      <div class="section-head"><div class="section-title-wrap"><span class="section-index">02</span><h2 class="section-title">By category</h2></div></div>
+      <div class="group-card pad">{cat_bars}</div>
 
-      <div class="section-head"><h2 class="section-title">{e(ui['recurring_title'])}</h2></div>
+      <div class="section-head"><div class="section-title-wrap"><span class="section-index">03</span><h2 class="section-title">{e(ui['recurring_title'])}</h2></div></div>
       <div class="group-card">{rec_html}</div>
     </div>
 
@@ -435,13 +439,14 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
 
     <div id="pane-worth" class="{_pane('worth')}">
-      {worth_html}
+      {f'<div class="group-card" style="padding:0 14px;">{worth_html}</div>' if not leak_lines_html else f'{leak_lines_html}<div class="group-card" style="padding:0 14px;">{"".join(worth_parts[1:])}</div>'}
     </div>
     """
     return render_page(
         "Pocksy: Weekly review",
         body,
         active_tab="review",
+        page_class="review",
         is_demo=bool(profile["is_demo"]),
         display_lang=lang,
         ui=ui,

@@ -504,7 +504,8 @@ def test_goal_sweep_buy_decisions_and_same_purchase_merge(tmp_path: Path, monkey
 
     # 1) Demo Home shows goal target progress + yesterday's ₹260 leftover sweep with exact trade-off
     home = c.get("/").text
-    assert "₹3,500 of ₹20,000 by" in home
+    assert "₹3,500 of ₹20,000" in home
+    assert "white-space:nowrap;\">by " in home
     assert "Set aside ₹260?" in home
     assert "Your daily number goes from ₹526 to ₹500." in home
 

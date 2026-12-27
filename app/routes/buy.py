@@ -23,7 +23,7 @@ from app.domain import format_inr, parse_inr_to_paise
 from app.domain.daily_budget import format_before_you_buy
 from app.i18n import get_ui_strings
 from app.routes.common import get_session_profile, paise_to_input, topbar, user_avatar_link
-from app.ui import e, render_page
+from app.ui import MANDALA_SVG, SPARKLE_SVG, e, render_page
 
 router = APIRouter()
 
@@ -80,6 +80,8 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
 
         today_after = int(calc["today_after_paise"])
         today_after_lbl = f"{format_inr(abs(today_after))} over" if today_after < 0 else f"{format_inr(today_after)} left"
+        today_cell_cls = "impact-cell is-warn" if today_after < 0 else "impact-cell"
+        buy_btn_cls = "btn-secondary" if today_after < 0 else "btn-primary"
         tmrw_after_lbl = format_inr(int(calc["tomorrow_after_paise"]))
         tenths = calc["allowance_days_equiv_tenths"]
         days_eq_lbl = f"{tenths // 10}.{tenths % 10}d of pace" if isinstance(tenths, int) else "—"
@@ -94,6 +96,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
         sentence, now_lbl, split_lbl, after_lbl = "", "—", "—", "—"
         now_w, split_w, after_w = 0, 0, 0
         today_after_lbl, tmrw_after_lbl, days_eq_lbl = "—", "—", "—"
+        today_cell_cls, buy_btn_cls = "impact-cell", "btn-secondary"
         warn_html = '<div class="warn-callout" id="buyWarn" style="display:none;"></div>'
         hidden_style = "display:none;"
 
@@ -138,8 +141,15 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
         if (skipItem) skipItem.value = it;
       }}
       function fmt(r) {{ return '₹' + Math.abs(Math.round(r)).toLocaleString('en-IN'); }}
+      function syncPresets() {{
+        const clean = (inp.value || '').replace(/,/g, '').trim();
+        document.querySelectorAll('[data-preset]').forEach(c => {{
+          c.classList.toggle('primary', c.getAttribute('data-preset') === clean);
+        }});
+      }}
       function renderLive() {{
         syncActions();
+        syncPresets();
         const raw = (inp.value || '').replace(/,/g, '').trim();
         const num = parseFloat(raw);
         if (!num || num <= 0) {{ box.style.display = 'none'; return; }}
@@ -151,7 +161,11 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
         const dWord = daysNow === 1 ? 'day' : 'days';
         const todayAfter = remTodayP - paise;
         tAfter.textContent = todayAfter < 0 ? (fmt(todayAfter / 100) + ' over') : (fmt(todayAfter / 100) + ' left');
-        tAfter.style.color = todayAfter < 0 ? 'var(--warn)' : 'var(--pos)';
+        const tCell = document.getElementById('buyTodayCell');
+        if (tCell) tCell.classList.toggle('is-warn', todayAfter < 0);
+        if (actBuy) {{
+          actBuy.className = todayAfter < 0 ? 'btn-secondary' : 'btn-primary';
+        }}
 
         const poolAfter = poolEndP - paise;
         const tmrwDays = Math.max(1, daysNow - 1);
@@ -236,75 +250,105 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/buy")}
     {notice_html}
-    <div style="display:flex;justify-content:space-between;align-items:baseline;">
+    <div class="page-head">
       <h1>{e(ui['buy_title'])}</h1>
-      <span class="micro">{e(format_inr(view.opening_allowed_paise))}/day fixed</span>
+      <span class="pill">{e(format_inr(view.opening_allowed_paise))}/day fixed</span>
     </div>
     <div class="guide-line">{e(ui['buy_guide'])}</div>
 
     <form action="/buy" method="get">
       <div class="big-input-wrap">
         <span class="big-rupee">₹</span>
-        <input id="buyAmt" class="big-input" name="amount" type="text" inputmode="decimal" value="{e(amount)}" placeholder="2000" aria-label="Purchase amount" required>
+        <input id="buyAmt" class="big-input" name="amount" type="text" inputmode="decimal" value="{e(amount)}" placeholder="2,000" aria-label="Purchase amount" required>
+        <span class="inr-tag">INR</span>
       </div>
       <div class="chip-row" style="justify-content:center;margin-bottom:14px;">
-        <button type="button" class="btn-chip" data-preset="500">₹500</button>
-        <button type="button" class="btn-chip" data-preset="1500">₹1,500</button>
-        <button type="button" class="btn-chip" data-preset="2000">₹2,000</button>
-        <button type="button" class="btn-chip" data-preset="5000">₹5,000</button>
+        <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '500' else ''}" data-preset="500">₹500</button>
+        <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '1500' else ''}" data-preset="1500">₹1,500</button>
+        <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '2000' else ''}" data-preset="2000">₹2,000</button>
+        <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '5000' else ''}" data-preset="5000">₹5,000</button>
       </div>
       <input id="buyItem" name="item" type="text" value="{e(item)}" placeholder="Item name (optional)">
-      <button type="submit" class="btn-primary" style="margin-top:10px;">{e(ui['compare_btn'])}</button>
+      <button type="submit" class="btn-primary" style="margin-top:12px;">{e(ui['compare_btn'])}</button>
     </form>
 
     <div id="buyLive" class="cmp-block" style="{hidden_style}">
       {warn_html}
-      <div id="buySentence" style="font-size:14.5px;font-weight:500;line-height:1.48;margin-bottom:8px;">{e(sentence)}</div>
+      <div id="buySentence" style="font-family:var(--font-display);font-size:17px;font-weight:500;line-height:1.38;margin-bottom:8px;color:var(--tx);">{e(sentence)}</div>
       <div class="impact-grid">
-        <div class="impact-cell">
-          <div class="micro">Safe today after buy</div>
+        <div class="{today_cell_cls}" id="buyTodayCell">
+          <div class="mono-label">Safe today after buy</div>
           <strong id="buyTodayAfter">{e(today_after_lbl)}</strong>
         </div>
         <div class="impact-cell">
-          <div class="micro">Tomorrow after buy</div>
+          <div class="mono-label">Tomorrow after buy</div>
           <strong id="buyTmrwAfter">{e(tmrw_after_lbl)}</strong>
         </div>
         <div class="impact-cell">
-          <div class="micro">Current tomorrow estimate</div>
+          <div class="mono-label">Current tomorrow est.</div>
           <strong>{e(format_inr(view.tomorrow_preview_paise))}</strong>
         </div>
         <div class="impact-cell">
-          <div class="micro">Share of daily pace</div>
+          <div class="mono-label">Share of daily pace</div>
           <strong id="buyDaysEq">{e(days_eq_lbl)}</strong>
         </div>
       </div>
 
       <div class="cmp-row">
         <div class="cmp-top"><span class="sub">Buy now ({days_now} days)</span><strong id="buyNowVal">{e(now_lbl)}</strong></div>
-        <div class="cmp-track"><div class="cmp-bar warn" id="buyNowBar" style="width:{now_w}%"></div></div>
+        <div class="cmp-track"><div class="cmp-bar" id="buyNowBar" style="width:{now_w}%"></div></div>
       </div>
       <div class="cmp-row">
         <div class="cmp-top"><span class="sub">Spread over {safe_split}d</span><strong id="buySplitVal">{e(split_lbl)}</strong></div>
-        <div class="cmp-track"><div class="cmp-bar" id="buySplitBar" style="width:{split_w}%"></div></div>
+        <div class="cmp-track"><div class="cmp-bar warn" id="buySplitBar" style="width:{split_w}%"></div></div>
       </div>
       <div class="cmp-row">
         <div class="cmp-top"><span class="sub">After inflow ({cycle_days} days)</span><strong id="buyAfterVal">{e(after_lbl)}</strong></div>
-        <div class="cmp-track"><div class="cmp-bar soft" id="buyAfterBar" style="width:{after_w}%"></div></div>
+        <div class="cmp-track"><div class="cmp-bar pos" id="buyAfterBar" style="width:{after_w}%"></div></div>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:16px;">
-        <a id="actBuyLink" href="{init_buy_href}" class="btn-primary" style="text-decoration:none;height:42px;">Buy</a>
+        <a id="actBuyLink" href="{init_buy_href}" class="{buy_btn_cls}" style="text-decoration:none;min-height:44px;font-size:15px;">Buy</a>
         <form action="/buy/wait" method="post" style="margin:0;">
           <input id="waitAmt" type="hidden" name="amount" value="{e(amount)}">
           <input id="waitItem" type="hidden" name="item_name" value="{e(item)}">
-          <button type="submit" class="btn-secondary" style="height:42px;width:100%;">Wait</button>
+          <button type="submit" class="btn-secondary" style="min-height:44px;font-size:15px;width:100%;">Wait</button>
         </form>
         <form action="/buy/skip" method="post" style="margin:0;">
           <input id="skipAmt" type="hidden" name="amount" value="{e(amount)}">
           <input id="skipItem" type="hidden" name="item_name" value="{e(item)}">
-          <button type="submit" class="btn-secondary" style="height:42px;width:100%;">Skip</button>
+          <button type="submit" class="btn-secondary" style="min-height:44px;font-size:15px;width:100%;">Skip</button>
         </form>
       </div>
+    </div>
+
+    <div class="section-head">
+      <div class="section-title-wrap">
+        <span class="section-index">01</span>
+        <h2 class="section-title">Current baseline</h2>
+      </div>
+      <span class="sparkle-ico warm">{SPARKLE_SVG}</span>
+    </div>
+    <div class="feature-trio">
+      <div class="mini-showcase-card c-indigo">
+        <div class="mono-label">Left today</div>
+        <strong>{e(format_inr(abs(view.remaining_today_paise)))}{' over' if view.is_over else ''}</strong>
+      </div>
+      <div class="mini-showcase-card c-orange">
+        <div class="mono-label">Days left</div>
+        <strong>{days_now}d</strong>
+      </div>
+      <div class="mini-showcase-card c-green">
+        <div class="mono-label">Tomorrow est.</div>
+        <strong>{e(format_inr(view.tomorrow_preview_paise))}</strong>
+      </div>
+    </div>
+    <div class="group-card pad" style="margin-top:10px;display:flex;align-items:center;gap:12px;">
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:13px;font-weight:600;color:var(--tx);">Deterministic arithmetic</div>
+        <div class="micro" style="margin-top:2px;">Tests daily cost against pool, Set aside, and bills.</div>
+      </div>
+      <span class="pill ok" style="flex-shrink:0;">Exact paise</span>
     </div>
     {skipped_bar}
     {wait_rows_html}
@@ -313,6 +357,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
         "Pocksy: Before you buy",
         body,
         active_tab="buy",
+        page_class="buy",
         is_demo=bool(profile["is_demo"]),
         display_lang=lang,
         ui=ui,
@@ -364,9 +409,9 @@ async def buy_confirm_sheet(request: Request, amount: str = "", item: str = "", 
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/buy")}
     <h1>Confirm purchase</h1>
     <div class="guide-line">Adjust the final price and account if needed. You can undo from Home.</div>
-    <form action="/buy/pay" method="post">
+    <form action="/buy/pay" method="post" class="group-card pad">
       <input type="hidden" name="wait_id" value="{e(wait_id)}">
-      <div class="field">
+      <div class="field" style="margin-top:0;">
         <label for="payItem">Item</label>
         <input id="payItem" name="item_name" type="text" value="{e(item or 'Purchase')}" required>
       </div>
@@ -378,9 +423,9 @@ async def buy_confirm_sheet(request: Request, amount: str = "", item: str = "", 
         <label for="payAcc">Paid from</label>
         <select id="payAcc" name="account_id">{acc_opts}</select>
       </div>
-      <button id="payBtn" type="submit" class="btn-primary" style="margin-top:14px;">I paid {e(btn_amt)}</button>
+      <button id="payBtn" type="submit" class="btn-primary" style="margin-top:16px;">I paid {e(btn_amt)}</button>
     </form>
-    <a href="/buy" class="btn-secondary" style="margin-top:8px;">Cancel</a>
+    <a href="/buy" class="btn-secondary" style="margin-top:10px;">Cancel</a>
     """
     return render_page(
         "Pocksy: Confirm purchase",

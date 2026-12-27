@@ -37,7 +37,7 @@ from app.i18n import get_lang_spec, get_ui_strings
 from app.routes.common import client_ip, friendly_date, get_session_profile, paise_to_input, sarvam_configured, topbar, user_avatar_link
 from app.sarvam_client import synthesize_speech_bulbul
 from app.services import translate_and_cache
-from app.ui import SPEAKER_SVG, e, render_allowance_ruler, render_mini_ring, render_page, upi_row_avatar
+from app.ui import MANDALA_SVG, SPARKLE_SVG, SPEAKER_SVG, e, render_allowance_ruler, render_mini_ring, render_page, upi_row_avatar
 
 router = APIRouter()
 
@@ -95,7 +95,7 @@ def _render_grouped_reviews(
         for t in inflows:
             parts.append(
                 f"""<div class="open-row">
-                  <div class="open-row-top"><strong>{e(t['payee'])}</strong><span class="num" style="color:var(--forest);font-weight:600;">+{e(format_inr(int(t['amount_paise'])))}</span></div>
+                  <div class="open-row-top"><strong>{e(t['payee'])}</strong><span class="num" style="color:var(--green-700);font-weight:600;">+{e(format_inr(int(t['amount_paise'])))}</span></div>
                   <div class="micro" style="margin-bottom:8px;">New credit. Set aside any amount first.</div>
                   <form action="/transactions/{e(t['id'])}/save-first" method="post" style="display:flex;gap:8px;align-items:center;">
                     <input name="set_aside_add" type="text" inputmode="decimal" placeholder="Set aside (₹)" style="height:36px;">
@@ -134,7 +134,7 @@ def _render_grouped_reviews(
                     f"""<div class="open-row">
                       <div class="open-row-top"><span><strong>{e(amt)}</strong></span><span class="micro">Duplicate?</span></div>
                       <div class="micro" style="margin-bottom:4px;">1. {e(peer_meta)}</div>
-                      <div class="micro" style="margin-bottom:6px;">2. {e(cur_meta)}.{hint_txt}</div>
+                      <div class="micro" style="margin-bottom:6px;">2. {e(cur_meta)}{hint_txt}</div>
                       <div class="chip-row">
                         <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
                           <input type="hidden" name="action" value="keep_both">
@@ -174,7 +174,7 @@ def _render_grouped_reviews(
                     </div>"""
                 )
 
-    return f'<section><div class="section-head"><h2 class="section-title">{e(ui["needs_review"])}</h2><span class="micro">{total} open</span></div><div class="group-card">{"".join(parts[1:])}</div></section>'
+    return f'<section><div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">{e(ui["needs_review"])}</h2></div><span class="pill warn">{total} open</span></div><div class="group-card">{"".join(parts[1:])}</div></section>'
 
 
 def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] | None = None) -> str:
@@ -243,8 +243,10 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
               </div>
             </div>"""
         parts.append(
+            f'<div class="ledger-group">'
             f'<div class="ledger-date-head"><span>{e(friendly_date(dt_iso))}</span><span class="num">{e(day_total_txt)}</span></div>'
             f'{items_html}'
+            f'</div>'
         )
     return "".join(parts)
 
@@ -375,14 +377,14 @@ async def home(
         notice = '<div class="toast"><span>Set aside sweep undone.</span></div>'
 
     target_date_str = str(profile["set_aside_target_date"] or "").strip() if "set_aside_target_date" in profile.keys() else ""
-    aside_sub = ui["set_aside_sub"]
+    aside_sub_html = e(ui["set_aside_sub"])
     goal_progress_html = ""
     if target_paise > 0:
         pct_goal = min(100, round((snap["set_aside_paise"] * 100) / target_paise))
-        date_bit = f" by {friendly_date(target_date_str)}" if target_date_str else ""
-        aside_sub = f"{format_inr(snap['set_aside_paise'])} of {format_inr(target_paise)}{date_bit}"
+        date_html = f'<span class="goal-date-chip" style="white-space:nowrap;">by {e(friendly_date(target_date_str))}</span>' if target_date_str else ""
+        aside_sub_html = f"<span>{e(format_inr(snap['set_aside_paise']))} of {e(format_inr(target_paise))}</span> {date_html}"
         goal_progress_html = (
-            f'<div class="cmp-track" style="margin-top:6px;"><div class="cmp-bar pos" style="width:{pct_goal}%"></div></div>'
+            f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar pos" style="width:{pct_goal}%"></div></div>'
         )
 
     pool_bits = [f"Across {spending_count} spending accounts"]
@@ -392,21 +394,28 @@ async def home(
         pool_bits.append(f"{format_inr(unbilled_cc)} card unbilled")
     pool_sub = ", ".join(pool_bits)
 
+    pool_spent_hint = (
+        f'<div class="micro" style="margin-top:3px;font-size:10.5px;opacity:0.86;">After {e(format_inr(view.spent_today_paise))} spent today</div>'
+        if view.spent_today_paise > 0
+        else ""
+    )
+
     savings_note = (
         f'<span>{e(format_inr(savings_paise))} {e(ui["savings_kept_separate"])}</span>'
         if savings_paise > 0
         else ""
     )
+    inv_word = "invoice" if pending_inv_count == 1 else "invoices"
     inv_note = (
-        f' <a href="/capture?tab=income" class="link-subtle">{pending_inv_count} pending invoice(s) excluded</a>'
+        f' <a href="/capture?tab=income" class="link-subtle">{pending_inv_count} pending {inv_word} excluded</a>'
         if pending_inv_count
         else ""
     )
 
     promise_row = (
         f'<a href="/review?tab=promise" class="strip-link">'
-        f'<span style="width:8px;height:8px;border-radius:50%;background:var(--forest);flex-shrink:0;margin:0 15px;"></span>'
-        f'<div class="strip-body"><div class="strip-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{e(promise["text"])}</div>'
+        f'<span style="width:32px;height:32px;border-radius:50%;background:var(--green-50);border:1px solid var(--green-200);color:var(--green-700);display:grid;place-items:center;flex-shrink:0;">{SPARKLE_SVG}</span>'
+        f'<div class="strip-body"><div class="strip-title">{e(promise["text"])}</div>'
         f'<div class="strip-sub">{e(ui["this_week_promise"])}</div></div>'
         f'<span class="strip-action">Open</span></a>'
         if promise
@@ -415,7 +424,8 @@ async def home(
 
     goal_bar = (
         f"""<div class="goal-anchor">
-          <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          <div class="goal-anchor-main">
+            <span class="sparkle-ico" style="margin-top:2px;">{SPARKLE_SVG}</span>
             <strong>{e(goal_summary)}</strong>
           </div>
           <span class="pill" style="flex-shrink:0;">{e(mode_info['label'])}</span>
@@ -507,7 +517,7 @@ async def home(
           <div class="micro" style="margin-bottom:8px;">Your daily number goes from {e(before_s)} to {e(after_s)}.</div>
           <form action="/goal/sweep" method="post">
             <input type="hidden" name="for_date_iso" value="{e(yesterday_leftover['for_date_iso'])}">
-            <button type="submit" class="btn-chip primary">Move {e(amt_s)} to Set aside</button>
+            <button type="submit" class="btn-chip primary" style="width:100%;">Move {e(amt_s)} to Set aside</button>
           </form>
         </div>"""
 
@@ -582,6 +592,7 @@ async def home(
       <div id="calcSheet" class="calc-sheet" hidden>
         {"".join(calc_rows_html)}
         <div class="calc-summary-line">{e(calc_line)}</div>
+        <div class="calc-foot-note">{e(pool_sub)}{(' · ' + aside_sub_html) if target_paise > 0 else ''}</div>
         <div class="calc-foot-note">{e(ui['safe_guide'])} {e(mode_info['note'])}{inv_note}</div>
       </div>"""
     chevron_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
@@ -616,16 +627,14 @@ async def home(
     </section>
 
     <section>
-      <div class="metric-row">
-        <a href="/review?tab=balances" class="metric-link">
+      <div class="metric-grid">
+        <a href="/review?tab=balances" class="metric-card">
           <div class="money-k">{e(ui['spending_pool'])}</div>
           <div class="money-v">{e(format_inr(snap['spending_balance_paise']))}</div>
-          <div class="money-note">{e(pool_sub)}</div>
         </a>
-        <a href="/review?tab=bills" class="metric-link">
+        <a href="/review?tab=bills" class="metric-card">
           <div class="money-k">{e(ui['set_aside'])}</div>
           <div class="money-v">{e(format_inr(snap['set_aside_paise']))}</div>
-          <div class="money-note">{e(aside_sub)}</div>
           {goal_progress_html}
         </a>
       </div>
@@ -649,17 +658,21 @@ async def home(
 
     <section>
       <div class="section-head">
-        <h2 class="section-title">{e(ui['tx_history'])}</h2>
+        <div class="section-title-wrap">
+          <span class="section-index">02</span>
+          <h2 class="section-title">{e(ui['tx_history'])}</h2>
+        </div>
         <a class="link-subtle" href="/review?tab=insights">{e(ui['tab_insights'])}</a>
       </div>
       {_render_date_grouped_activity(recent_txs, accounts_map)}
     </section>
-    {f'<div class="disclosure-body" style="margin-top:14px;">{e(brief_en)}</div>' if not spec.bulbul_supported else ''}
+    {f'<div class="group-card pad" style="margin-top:14px;font-size:12.5px;color:var(--tx-2);">{e(brief_en)}</div>' if not spec.bulbul_supported else ''}
     """
     return render_page(
         "Pocksy",
         body,
         active_tab="home",
+        page_class="home",
         is_demo=bool(profile["is_demo"]),
         display_lang=lang,
         ui=ui,

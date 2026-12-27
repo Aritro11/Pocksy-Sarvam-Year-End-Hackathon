@@ -112,7 +112,7 @@ UI_EN: dict[str, str] = {
     "tab_insights": "Insights",
     "tab_promise": "Promise",
     "tab_worth": "Worth it?",
-    "balances_guide": "Check balances weekly to spot missing cash or UPI Lite spends.",
+    "balances_guide": "Spot missing cash or UPI Lite spends weekly.",
     "ask_title": "Ask Pocksy",
     "ask_guide": "Type or speak in any supported language.",
     "ask_placeholder": "How much did I spend on food this week?",

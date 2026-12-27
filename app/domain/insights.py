@@ -110,20 +110,27 @@ def compute_worth_it_summary(txs: list[TxFact], *, since_iso: str | None = None)
     suggested_promise: str | None = None
     if late_night_items:
         ln_sum = sum(t.amount_paise for t in late_night_items)
+        ln_word = "order" if len(late_night_items) == 1 else "orders"
         leak_lines.append(
-            f"{len(late_night_items)} late-night order(s) marked not worth it ({format_inr(ln_sum)})"
+            f"{len(late_night_items)} late-night {ln_word} marked not worth it ({format_inr(ln_sum)})"
         )
         suggested_promise = "Skip late-night food orders after 10 PM"
-    if top_cat:
+    if top_cat and not (
+        late_night_items
+        and top_cat_count == len(late_night_items)
+        and top_cat_total == sum(t.amount_paise for t in late_night_items)
+    ):
+        c_word = "order" if top_cat_count == 1 else "orders"
         leak_lines.append(
-            f"{top_cat}: {format_inr(top_cat_total)} across {top_cat_count} order(s) marked not worth it"
+            f"{top_cat}: {format_inr(top_cat_total)} across {top_cat_count} {c_word} marked not worth it"
         )
         if not suggested_promise:
             suggested_promise = f"Pause impulse {top_cat.lower()} spends for 7 days"
     if small_items:
         sm_sum = sum(t.amount_paise for t in small_items)
+        sm_word = "spend" if len(small_items) == 1 else "spends"
         leak_lines.append(
-            f"{len(small_items)} small spend(s) under ₹100 marked not worth it ({format_inr(sm_sum)})"
+            f"{len(small_items)} small {sm_word} under ₹100 marked not worth it ({format_inr(sm_sum)})"
         )
 
     return {
@@ -289,11 +296,18 @@ def compute_pacing_series(
 
 def compute_promise_progress(promise_text: str, week_start_iso: str, txs: list[TxFact]) -> str:
     """Count factual matching expenses since week_start_iso without judgment."""
+    try:
+        from datetime import date as _date
+
+        since_lbl = _date.fromisoformat(week_start_iso).strftime("%d %b")
+    except ValueError:
+        since_lbl = week_start_iso
     low = (promise_text or "").lower()
     since = [t for t in txs if t.kind == "expense" and t.direction == "debit" and t.date_iso >= week_start_iso]
     if "late" in low or "10 pm" in low or "night" in low or "swiggy" in low or "zomato" in low:
         hits = [t for t in since if _is_late_night(t) or "swiggy" in t.payee.lower() or "zomato" in t.payee.lower()]
-        return f"{len(hits)} matching log(s) since {week_start_iso}"
+        w = "log" if len(hits) == 1 else "logs"
+        return f"{len(hits)} matching {w} since {since_lbl}"
     for cat in ("food", "transport", "shopping", "coffee", "chai"):
         if cat in low:
             hits = [
@@ -301,9 +315,11 @@ def compute_promise_progress(promise_text: str, week_start_iso: str, txs: list[T
                 if cat in (t.category or "").lower() or cat in (t.payee or "").lower()
             ]
             total = sum(t.amount_paise for t in hits)
-            return f"{len(hits)} log(s) ({format_inr(total)}) since {week_start_iso}"
+            w = "log" if len(hits) == 1 else "logs"
+            return f"{len(hits)} {w} ({format_inr(total)}) since {since_lbl}"
     total = sum(t.amount_paise for t in since)
-    return f"{len(since)} expense(s) logged ({format_inr(total)}) since {week_start_iso}"
+    w = "expense" if len(since) == 1 else "expenses"
+    return f"{len(since)} {w} logged ({format_inr(total)}) since {since_lbl}"
 
 
 def check_statement_reconciliation(
