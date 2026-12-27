@@ -1,4 +1,4 @@
-"""Clearly labelled Demo Mode seed so judges can explore every Lasto rule in one tap."""
+"""Clearly labelled Demo Mode seed so judges can explore every Pocksy rule in one tap."""
 
 from __future__ import annotations
 

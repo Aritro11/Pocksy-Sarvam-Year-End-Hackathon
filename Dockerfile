@@ -10,7 +10,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 
-ENV LASTO_DATA_DIR=/data \
+ENV POCKSY_DATA_DIR=/data \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH"
 

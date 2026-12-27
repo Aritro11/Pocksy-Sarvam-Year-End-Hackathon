@@ -1,4 +1,4 @@
-# Lasto
+# Pocksy
 
 **Make your money last.**  
 A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon.
@@ -8,7 +8,7 @@ A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** fo
 
 ---
 
-## What Makes Lasto Different
+## What Makes Pocksy Different
 
 1. **One fixed morning daily number (`Safe today`):**  
    `(Spending Pool − User-chosen Set aside − Unpaid bills due before next inflow − Net unbilled credit card spends) ÷ days left`.  
@@ -16,11 +16,11 @@ A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** fo
 2. **Real `Buy?` simulation (100% pure arithmetic, zero AI):**  
    Shows exact impact on `Safe today`, `Tomorrow ≈`, days of daily pace, whether a purchase dips into `Set aside` or reserved bills, and compares `Buy now` vs `Spread over 3 days` vs `After next inflow`.
 3. **Closes the `Worth it?` → Insight → Promise loop:**  
-   Tag spends `✓`/`✕` → Lasto totals what was marked not worth it by category and late-night window (e.g., after 10 PM) → one tap turns a leak into next week's promise with factual progress counts (no streak shaming).
+   Tag spends `✓`/`✕` → Pocksy totals what was marked not worth it by category and late-night window (e.g., after 10 PM) → one tap turns a leak into next week's promise with factual progress counts (no streak shaming).
 4. **Adaptive income modes + Pending invoices:**  
    *Fixed payday*, *Allowance / lump sum*, *Freelance / irregular* (tracks pending invoices **outside** `Safe today` until marked received), and *Mixed*.
 5. **11 Indian languages + uniform display language:**  
-   Supports English, Hindi, Bengali, Marathi, Tamil, Telugu, Odia, Kannada, Malayalam, Urdu (RTL), and Punjabi. Speak in Hindi or mix English + local language — Lasto normalizes voice & typed entries into the app's **single selected display language** and stages an editable **Confirm & Save** preview before logging.
+   Supports English, Hindi, Bengali, Marathi, Tamil, Telugu, Odia, Kannada, Malayalam, Urdu (RTL), and Punjabi. Speak in Hindi or mix English + local language — Pocksy normalizes voice & typed entries into the app's **single selected display language** and stages an editable **Confirm & Save** preview before logging.
 6. **Honest trust & multi-account rules:**  
    - `Money accounted for` displays `Pending check` until a real baseline balance check exists.
    - Strict **12-digit UTR-only auto-deduplication** (asks before merging same-amount, same-day spends like two ₹20 chais).
@@ -31,11 +31,11 @@ A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** fo
 
 ## Sarvam AI Products Used
 
-| Product | Role in Lasto | Notes |
+| Product | Role in Pocksy | Notes |
 | :--- | :--- | :--- |
 | **Document AI** (`Sarvam Vision`) | Extracts receipt fields + per-field confidence scores (`annotations`) from shared/uploaded screenshots and multi-page PDF bank statements (`transactions` array + `Opening + Credits − Debits = Closing` check). | Verified live on 5/6 UPI apps (Navi, PhonePe, GPay, Paytm, Slice; ~4.6–7.2s). Upload fallback works for BHIM. Includes one-tap **Try sample receipt**. |
 | **Saaras v4** | Transcribes/translates voice notes with auto language detection and `translate` / `codemix` modes. | Normalizes mixed English + local-language speech into the chosen uniform display language. |
-| **Sarvam 105B** | Structured JSON extraction from voice/typed notes, 1-line resolution summary, and **`Ask Lasto`** read-only Q&A via V2 tool calling (`POST /v2/chat/completions`). | `105B` never calculates math itself — it invokes deterministic Python tools returning exact `paise` values. |
+| **Sarvam 105B** | Structured JSON extraction from voice/typed notes, 1-line resolution summary, and **`Ask Pocksy`** read-only Q&A via V2 tool calling (`POST /v2/chat/completions`). | `105B` never calculates math itself — it invokes deterministic Python tools returning exact `paise` values. |
 | **Mayura & Sarvam Translate** | Translates UI strings (SQLite-cached), dynamic briefs, and non-English voice transcripts (`POST /translate`). | Routes 10 Indic + English colloquial/code-mixed strings to `mayura:v1`, and Urdu (`ur-IN`) / longer inputs to `sarvam-translate:v1`. |
 | **Bulbul v4-flash** | **`Listen (15s)`** spoken daily brief (`POST /text-to-speech`) in 10 Indic + English languages. | Honest fallback note shown for Urdu (`ur-IN`), which Bulbul does not currently support. |
 | **Sarvam Prism** | Fast categorical merchant triage (`POST /v2/systemone`) into `Food / Transport / Bills / Shopping / Study / Health / Other` with confidence gating. | **Never** used in `Buy?` or financial advice. Low confidence prompts the user. |
@@ -69,7 +69,7 @@ flowchart LR
   Sarvam --> Trans["Mayura / Sarvam Translate (11 languages)"]
   Sarvam --> TTS["Bulbul v4-flash (15s spoken brief)"]
   Sarvam --> Prism["Sarvam Prism (merchant category only)"]
-  Routes --> DB["SQLite (data/lasto.db, WAL)"]
+  Routes --> DB["SQLite (data/pocksy.db, WAL)"]
 ```
 
 ### Project Layout
@@ -86,7 +86,7 @@ app/
   db.py              # SQLite schema, non-destructive migrations, ledger queries
   demo_seed.py       # Rich Demo Mode (SBI, UPI Lite, Slice CC, bills, leaks, invoice)
   sarvam_client.py   # Thin async client for all 6 Sarvam AI products
-  services.py        # Pipelines, SQLite translation cache, Ask Lasto tools, CSV parser
+  services.py        # Pipelines, SQLite translation cache, Ask Pocksy tools, CSV parser
   ui.py              # Matte obsidian design system, gauges, SVG pacing chart, RTL
   routes/            # Modular FastAPI routers: onboarding, home, capture, buy, review, ask
   static/            # PWA icons + synthetic sample-receipt.png

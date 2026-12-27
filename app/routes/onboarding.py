@@ -36,14 +36,14 @@ router = APIRouter()
 
 @router.get("/health")
 async def health() -> dict[str, Any]:
-    return {"ok": True, "app": "lasto", "sarvam_key_configured": sarvam_configured()}
+    return {"ok": True, "app": "pocksy", "sarvam_key_configured": sarvam_configured()}
 
 
 @router.get("/manifest.webmanifest")
 async def manifest() -> Response:
     data = {
-        "name": "Lasto: Safe to spend today",
-        "short_name": "Lasto",
+        "name": "Pocksy: Safe to spend today",
+        "short_name": "Pocksy",
         "description": "Know what is safe to spend today and make your money last.",
         "start_url": "/",
         "display": "standalone",
@@ -139,7 +139,7 @@ async def onboarding_page(request: Request) -> HTMLResponse:
         <div style="display:flex;align-items:center;gap:10px;">
           <span class="brand-icon" style="width:34px;height:34px;border-radius:8px;">{LOGO_SVG}</span>
           <div>
-            <h1 style="font-size:22px;margin:0;">Lasto</h1>
+            <h1 style="font-size:22px;margin:0;">Pocksy</h1>
             <div class="micro">{e(ui['tagline'])}</div>
           </div>
         </div>
@@ -236,7 +236,7 @@ async def onboarding_page(request: Request) -> HTMLResponse:
       </div>
     </form>
     """
-    return render_page("Lasto setup", body, show_nav=False, display_lang=lang, ui=ui)
+    return render_page("Pocksy setup", body, show_nav=False, display_lang=lang, ui=ui)
 
 
 @router.post("/demo/start")

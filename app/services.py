@@ -1,4 +1,4 @@
-"""Sarvam-powered extraction, translation caching, Ask Lasto tool calling & statement import services.
+"""Sarvam-powered extraction, translation caching, Ask Pocksy tool calling & statement import services.
 
 Zero AI is ever used for financial arithmetic or 'Before you buy'.
 """
@@ -344,7 +344,7 @@ async def evaluate_prism_tx_checks(
 
 
 # ---------------------------------------------------------------------------
-# Ask Lasto — Read-only Tool-Calling Q&A (Sarvam 105B never does math!)
+# Ask Pocksy — Read-only Tool-Calling Q&A (Sarvam 105B never does math!)
 # ---------------------------------------------------------------------------
 
 ASK_TOOLS: list[dict[str, Any]] = [
@@ -407,7 +407,7 @@ ASK_TOOLS: list[dict[str, Any]] = [
 
 
 def execute_ask_tool(conn: sqlite3.Connection, profile: sqlite3.Row, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Deterministic Python tool executor for Ask Lasto (exact integer paise only)."""
+    """Deterministic Python tool executor for Ask Pocksy (exact integer paise only)."""
     profile_id = str(profile["id"])
     snap = get_or_lock_today_snapshot(conn, profile)
     view = snap["view"]
@@ -626,14 +626,14 @@ def build_ask_answer_from_tool(
     return fill_ask_template(conn, "fallback", display_lang)
 
 
-async def ask_lasto(
+async def ask_pocksy(
     conn: sqlite3.Connection,
     profile: sqlite3.Row,
     question: str,
     *,
     display_lang: str = "en-IN",
 ) -> dict[str, Any]:
-    """Single shared answer pipeline for both text and voice Ask Lasto.
+    """Single shared answer pipeline for both text and voice Ask Pocksy.
 
     105B ONLY selects which read-only tool(s) and arguments fit the question.
     Python builds the final sentence from pre-translated templates with exact rupee figures.
@@ -683,7 +683,7 @@ async def ask_lasto(
     }
 
 
-async def ask_lasto_voice(
+async def ask_pocksy_voice(
     conn: sqlite3.Connection,
     profile: sqlite3.Row,
     audio_bytes: bytes,
@@ -693,7 +693,7 @@ async def ask_lasto_voice(
     display_lang: str = "en-IN",
     spoken_lang: str = "unknown",
 ) -> dict[str, Any]:
-    """Transcribe a voice question with Saaras v4, then feed it into the exact same ask_lasto() builder."""
+    """Transcribe a voice question with Saaras v4, then feed it into the exact same ask_pocksy() builder."""
     mode = "translate" if display_lang == "en-IN" else "codemix"
     stt = await transcribe_voice_note(
         audio_bytes,
@@ -707,7 +707,7 @@ async def ask_lasto_voice(
     transcript = str((stt.get("data") or {}).get("transcript") or "").strip()
     if not transcript:
         return {"ok": False, "error": "Could not hear a question. Try speaking clearly."}
-    return await ask_lasto(conn, profile, transcript, display_lang=display_lang)
+    return await ask_pocksy(conn, profile, transcript, display_lang=display_lang)
 
 
 # ---------------------------------------------------------------------------

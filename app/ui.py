@@ -1,4 +1,4 @@
-"""Lasto design system: Ruled Passbook.
+"""Pocksy design system: Ruled Passbook.
 
 Grounded in Indian bank passbooks and ruled pocket ledgers:
 cool neutral paper (#F5F6F8), crisp white sheets (#FFFFFF), deep charcoal-navy ink (#111827),
@@ -26,8 +26,8 @@ def e(val: object) -> str:
 
 
 LOGO_SVG = """<svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M6.5 5v12.5A1.5 1.5 0 0 0 8 19h10" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="14.5" y="5.5" width="4" height="4" rx="1" fill="currentColor"/>
+  <path d="M7 19V6.5A1.5 1.5 0 0 1 8.5 5H13a4 4 0 0 1 0 8H7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="16.5" cy="17.5" r="2" fill="currentColor"/>
 </svg>"""
 
 SPEAKER_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>'

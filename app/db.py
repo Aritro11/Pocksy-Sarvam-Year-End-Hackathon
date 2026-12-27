@@ -1,4 +1,4 @@
-"""SQLite persistence for Lasto (data/lasto.db, WAL mode, parameterized queries only)."""
+"""SQLite persistence for Pocksy (data/pocksy.db, WAL mode, parameterized queries only)."""
 
 from __future__ import annotations
 
@@ -29,9 +29,9 @@ from app.domain.rules import (
 from app.i18n import DEFAULT_LANG, normalize_lang_code
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.getenv("LASTO_DATA_DIR", str(ROOT_DIR / "data")))
+DATA_DIR = Path(os.getenv("POCKSY_DATA_DIR", str(ROOT_DIR / "data")))
 UPLOADS_DIR = DATA_DIR / "uploads"
-DB_PATH = DATA_DIR / "lasto.db"
+DB_PATH = DATA_DIR / "pocksy.db"
 
 
 def _now_iso() -> str:
@@ -368,11 +368,11 @@ def consume_sarvam_quota(conn: sqlite3.Connection, ip_addr: str, units: int = 1)
     """Enforce per-IP and global daily caps on Sarvam API calls."""
     safe_units = max(1, int(units))
     try:
-        ip_limit = max(1, int(os.getenv("LASTO_DAILY_IP_LIMIT", "40")))
+        ip_limit = max(1, int(os.getenv("POCKSY_DAILY_IP_LIMIT", "40")))
     except ValueError:
         ip_limit = 40
     try:
-        global_limit = max(1, int(os.getenv("LASTO_DAILY_GLOBAL_LIMIT", "300")))
+        global_limit = max(1, int(os.getenv("POCKSY_DAILY_GLOBAL_LIMIT", "300")))
     except ValueError:
         global_limit = 300
 

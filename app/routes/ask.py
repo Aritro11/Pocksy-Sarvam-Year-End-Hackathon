@@ -1,4 +1,4 @@
-"""Ask Lasto — Shared text & voice Q&A with code-built answers and opt-in Bulbul audio playback."""
+"""Ask Pocksy — Shared text & voice Q&A with code-built answers and opt-in Bulbul audio playback."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from app.db import consume_sarvam_quota, get_active_display_lang, get_conn
 from app.i18n import get_lang_spec, get_ui_strings
 from app.routes.common import MAX_UPLOAD_BYTES, client_ip, get_session_profile, sarvam_configured, topbar, user_avatar_link
 from app.sarvam_client import synthesize_speech_bulbul
-from app.services import ask_lasto, ask_lasto_voice
+from app.services import ask_pocksy, ask_pocksy_voice
 from app.ui import SPEAKER_SVG, e, render_page
 
 router = APIRouter()
@@ -198,7 +198,7 @@ def _render_ask_shell(
       }
     </script>"""
     return render_page(
-        "Lasto: Ask",
+        "Pocksy: Ask",
         body,
         active_tab="ask",
         is_demo=bool(profile["is_demo"]),
@@ -232,7 +232,7 @@ async def ask_submit(request: Request, question: str = Form(...)) -> HTMLRespons
         allowed, quota_err = consume_sarvam_quota(conn, client_ip(request), units=1)
         if not allowed:
             return _render_ask_shell(profile, lang, ui, question=question, error=quota_err)
-        res = await ask_lasto(conn, profile, question, display_lang=lang)
+        res = await ask_pocksy(conn, profile, question, display_lang=lang)
     if not res.get("ok"):
         return _render_ask_shell(profile, lang, ui, question=question, error=str(res.get("error") or "Could not answer."))
     return _render_ask_shell(
@@ -265,7 +265,7 @@ async def ask_voice_submit(
         audio_bytes = await audio.read(MAX_UPLOAD_BYTES + 1)
         if len(audio_bytes) > MAX_UPLOAD_BYTES:
             return JSONResponse({"ok": False, "error": "Audio exceeds 10 MB limit."}, status_code=413)
-        res = await ask_lasto_voice(
+        res = await ask_pocksy_voice(
             conn,
             profile,
             audio_bytes,

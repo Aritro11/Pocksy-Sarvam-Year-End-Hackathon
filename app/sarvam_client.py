@@ -1,4 +1,4 @@
-"""Thin async client for all Sarvam AI APIs used by Lasto:
+"""Thin async client for all Sarvam AI APIs used by Pocksy:
 1. Document AI (Sarvam Vision) — receipt extract w/ confidence annotations + multi-page PDF statement extract
 2. Saaras v4 — STT with auto-detect + translate/codemix modes (22 Indian languages + English)
 3. Sarvam 105B — structured extraction, resolution summary, and read-only tool-calling Q&A

@@ -69,7 +69,7 @@ def choose_translation_model(source_code: str, target_code: str, text: str) -> s
     return "mayura:v1"
 
 
-# Core UI keys rendered across navigation, Home, Capture, Buy?, Review, Ask Lasto, and Onboarding.
+# Core UI keys rendered across navigation, Home, Capture, Buy?, Review, Ask Pocksy, and Onboarding.
 UI_EN: dict[str, str] = {
     "tagline": "Make your money last.",
     "nav_home": "Home",
@@ -113,7 +113,7 @@ UI_EN: dict[str, str] = {
     "tab_promise": "Promise",
     "tab_worth": "Worth it?",
     "balances_guide": "Check balances weekly to spot missing cash or UPI Lite spends.",
-    "ask_title": "Ask Lasto",
+    "ask_title": "Ask Pocksy",
     "ask_guide": "Type or speak in any supported language.",
     "ask_placeholder": "How much did I spend on food this week?",
     "ask_btn": "Ask",
@@ -174,7 +174,7 @@ UI_HI: dict[str, str] = {
     "tab_promise": "वादा",
     "tab_worth": "वसूल?",
     "balances_guide": "हफ़्ते में एक बार मौजूदा बैलेंस डालें ताकि छूटे हुए कैश या UPI Lite खर्च दिख सकें।",
-    "ask_title": "Lasto से पूछें",
+    "ask_title": "Pocksy से पूछें",
     "ask_guide": "किसी भी समर्थित भाषा में पूछें। सभी आँकड़े Python टूल्स से आते हैं — कोई AI गणित नहीं।",
     "ask_placeholder": "इस हफ़्ते खाने पर कितना खर्च हुआ?",
     "ask_btn": "पूछें",
@@ -254,7 +254,7 @@ def build_lang_options_html(selected_code: str) -> str:
     return "".join(opts)
 
 
-# Code-filled templates for Ask Lasto (placeholders are filled by Python AFTER template translation,
+# Code-filled templates for Ask Pocksy (placeholders are filled by Python AFTER template translation,
 # so no model ever touches or rewrites a rupee figure or day count).
 ASK_TEMPLATES_EN: dict[str, str] = {
     "fallback": "I can answer questions about what you can spend today, a purchase impact, category totals, not-worth-it leaks, recurring spends, and upcoming bills.",

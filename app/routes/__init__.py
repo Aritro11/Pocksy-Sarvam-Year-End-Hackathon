@@ -1,1 +1,1 @@
-"""FastAPI route modules for Lasto."""
+"""FastAPI route modules for Pocksy."""

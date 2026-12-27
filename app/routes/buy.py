@@ -310,7 +310,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     {wait_rows_html}
     """
     return render_page(
-        "Lasto: Before you buy",
+        "Pocksy: Before you buy",
         body,
         active_tab="buy",
         is_demo=bool(profile["is_demo"]),
@@ -383,7 +383,7 @@ async def buy_confirm_sheet(request: Request, amount: str = "", item: str = "", 
     <a href="/buy" class="btn-secondary" style="margin-top:8px;">Cancel</a>
     """
     return render_page(
-        "Lasto: Confirm purchase",
+        "Pocksy: Confirm purchase",
         body,
         active_tab="buy",
         is_demo=bool(profile["is_demo"]),

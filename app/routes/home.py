@@ -657,7 +657,7 @@ async def home(
     {f'<div class="disclosure-body" style="margin-top:14px;">{e(brief_en)}</div>' if not spec.bulbul_supported else ''}
     """
     return render_page(
-        "Lasto",
+        "Pocksy",
         body,
         active_tab="home",
         is_demo=bool(profile["is_demo"]),

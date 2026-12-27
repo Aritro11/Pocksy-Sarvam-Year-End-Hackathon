@@ -12,7 +12,7 @@ from fastapi import Request, Response
 from app.db import create_session, get_active_profile, get_session
 from app.ui import LOGO_SVG, e, render_lang_picker
 
-SESSION_COOKIE_NAME = "lasto_sid"
+SESSION_COOKIE_NAME = "pocksy_sid"
 SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 365  # 1 year
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -117,7 +117,7 @@ def topbar(right_html: str = "", *, display_lang: str = "en-IN", next_url: str =
     <header class="topbar">
       <a href="/" class="brand">
         <span class="brand-icon">{LOGO_SVG}</span>
-        <span class="brand-title">Lasto</span>
+        <span class="brand-title">Pocksy</span>
       </a>
       <div class="topbar-right">
         {render_lang_picker(display_lang, next_url)}

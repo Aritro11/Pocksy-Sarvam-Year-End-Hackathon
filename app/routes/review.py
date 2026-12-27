@@ -439,7 +439,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
     """
     return render_page(
-        "Lasto: Weekly review",
+        "Pocksy: Weekly review",
         body,
         active_tab="review",
         is_demo=bool(profile["is_demo"]),

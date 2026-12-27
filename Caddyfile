@@ -1,4 +1,4 @@
-{$LASTO_DOMAIN} {
+{$POCKSY_DOMAIN} {
 	encode zstd gzip
 
 	header {
@@ -10,5 +10,5 @@
 		max_size 12MB
 	}
 
-	reverse_proxy lasto:8000
+	reverse_proxy pocksy:8000
 }

@@ -378,7 +378,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
     <div class="foot-note">Powered by Sarvam AI (Document AI, Saaras v4, 105B, Mayura, Bulbul, and Prism).</div>
     """
     return render_page(
-        "Lasto: Add entry",
+        "Pocksy: Add entry",
         body,
         active_tab="capture",
         is_demo=bool(profile["is_demo"]),
@@ -706,7 +706,7 @@ async def view_stage(request: Request, stage_id: str) -> HTMLResponse:
     </form>
     <a href="/capture" class="btn-secondary" style="margin-top:8px;">{e(ui['cancel'])}</a>
     """
-    return render_page("Lasto: Confirm entries", body, active_tab="capture", is_demo=bool(profile["is_demo"]), display_lang=lang, ui=ui)
+    return render_page("Pocksy: Confirm entries", body, active_tab="capture", is_demo=bool(profile["is_demo"]), display_lang=lang, ui=ui)
 
 
 @router.post("/capture/stage/{stage_id}/confirm")
@@ -1074,7 +1074,7 @@ async def view_receipt(request: Request, job_id: str) -> HTMLResponse:
     {detail_html}
     """
     return render_page(
-        f"Lasto: Receipt {job_id}",
+        f"Pocksy: Receipt {job_id}",
         body,
         active_tab="capture",
         is_demo=bool(profile["is_demo"]) if profile else False,

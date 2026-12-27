@@ -1,7 +1,7 @@
 [project]
-name = "lasto"
+name = "pocksy"
 version = "0.1.0"
-description = "Lasto — Track 3 (Save More Money): know what's safe to spend today, built with Python, FastAPI, and Sarvam AI"
+description = "Pocksy — Track 3 (Save More Money): know what's safe to spend today, built with Python, FastAPI, and Sarvam AI"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",

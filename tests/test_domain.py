@@ -1,4 +1,4 @@
-"""Unit tests for Lasto's pure deterministic domain layer, i18n routing, and Sarvam helpers."""
+"""Unit tests for Pocksy's pure deterministic domain layer, i18n routing, and Sarvam helpers."""
 
 from __future__ import annotations
 

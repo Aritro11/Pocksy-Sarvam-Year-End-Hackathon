@@ -1,10 +1,10 @@
-"""Lasto — Track 3 (Save More Money) FastAPI PWA entrypoint.
+"""Pocksy — Track 3 (Save More Money) FastAPI PWA entrypoint.
 
 Modular architecture:
 - app/domain/        Pure exact-integer paise math, rules, recurring/leak/pacing insights (zero AI)
 - app/i18n.py        11-language registry (incl. Urdu RTL & Odia) + translation routing
 - app/sarvam_client.py  Document AI, Saaras v4, Sarvam 105B, Mayura/Translate, Bulbul, Prism
-- app/services.py    Extraction pipelines, uniform display_lang normalization, Ask Lasto tools
+- app/services.py    Extraction pipelines, uniform display_lang normalization, Ask Pocksy tools
 - app/routes/        Focused FastAPI routers (onboarding, home, capture, buy, review, ask)
 """
 
@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT_DIR / ".env.local")
 load_dotenv(ROOT_DIR / ".env")
 
-app = FastAPI(title="Lasto")
+app = FastAPI(title="Pocksy")
 init_db()
 
 app.include_router(onboarding.router)

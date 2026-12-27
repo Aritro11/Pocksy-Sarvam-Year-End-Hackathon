@@ -1,4 +1,4 @@
-"""Quick CLI smoke test for all 6 Sarvam AI products integrated in Lasto.
+"""Quick CLI smoke test for all 6 Sarvam AI products integrated in Pocksy.
 
 Never prints SARVAM_API_KEY. Reads from .env.local automatically.
 """

@@ -1,4 +1,4 @@
-"""Integration tests across modular Lasto routes, Demo Mode, Bills, Insights, Buy?, CSV, Languages & Undo."""
+"""Integration tests across modular Pocksy routes, Demo Mode, Bills, Insights, Buy?, CSV, Languages & Undo."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from app.main import app
 
 
 def _reset_db(tmp_path: Path, monkeypatch) -> TestClient:
-    db_file = tmp_path / "test_lasto.db"
+    db_file = tmp_path / "test_pocksy.db"
     monkeypatch.setattr(db_module, "DB_PATH", db_file)
     # Keep integration tests fast, offline, and free of live Sarvam credit calls
     monkeypatch.setattr(onboarding_routes, "sarvam_configured", lambda: False)
@@ -116,10 +116,10 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert 'dir="rtl"' in ur_home
     assert "Text brief shown below in Urdu." in ur_home
 
-    # Switch back to English and test Ask Lasto page & Sample Receipt route
+    # Switch back to English and test Ask Pocksy page & Sample Receipt route
     c.post("/language", data={"lang": "en-IN", "next": "/ask"})
     ask_page = c.get("/ask")
-    assert ask_page.status_code == 200 and "Ask Lasto" in ask_page.text
+    assert ask_page.status_code == 200 and "Ask Pocksy" in ask_page.text
 
     cap = c.get("/capture")
     assert cap.status_code == 200 and "Try sample receipt" in cap.text
@@ -160,7 +160,7 @@ def test_csv_import_keeps_pending_check_without_baseline(tmp_path: Path, monkeyp
 
 
 def _client_profile(c: TestClient):
-    token = c.cookies.get("lasto_sid")
+    token = c.cookies.get("pocksy_sid")
     with db_module.get_conn() as conn:
         return db_module.get_active_profile(conn, token)
 
@@ -401,7 +401,7 @@ def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, mo
     ra = client_a.post("/demo/start")
     assert ra.status_code == 303
     set_cookie = ra.headers.get("set-cookie", "")
-    assert "lasto_sid=" in set_cookie
+    assert "pocksy_sid=" in set_cookie
     assert "HttpOnly" in set_cookie
     assert "SameSite=lax" in set_cookie.replace("SameSite=Lax", "SameSite=lax")
     assert "Max-Age=" in set_cookie
@@ -413,7 +413,7 @@ def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, mo
 
     # Forged / unissued cookie lands on onboarding (zero fallback!)
     client_c = TestClient(app, follow_redirects=False)
-    client_c.cookies.set("lasto_sid", "forged-token-never-issued")
+    client_c.cookies.set("pocksy_sid", "forged-token-never-issued")
     rc = client_c.get("/")
     assert rc.status_code == 303 and rc.headers["location"] == "/onboarding"
 
@@ -482,8 +482,8 @@ def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, mo
     assert client_a.get(f"/receipts/{a_job_id}").status_code == 200
 
     # Per-IP and global daily Sarvam quota caps work cleanly
-    monkeypatch.setenv("LASTO_DAILY_IP_LIMIT", "2")
-    monkeypatch.setenv("LASTO_DAILY_GLOBAL_LIMIT", "3")
+    monkeypatch.setenv("POCKSY_DAILY_IP_LIMIT", "2")
+    monkeypatch.setenv("POCKSY_DAILY_GLOBAL_LIMIT", "3")
     with db_module.get_conn() as conn:
         assert db_module.consume_sarvam_quota(conn, "1.2.3.4")[0] is True
         assert db_module.consume_sarvam_quota(conn, "1.2.3.4")[0] is True
@@ -620,7 +620,7 @@ def test_step5_shared_ask_builder_template_guard_and_prism_checks(tmp_path: Path
     prof = _client_profile(c)
     assert prof is not None
 
-    # 1) Code-built Ask Lasto answer in English & Hindi starts with "For ₹2,000:" (zero LLM-rewritten numbers)
+    # 1) Code-built Ask Pocksy answer in English & Hindi starts with "For ₹2,000:" (zero LLM-rewritten numbers)
     with db_module.get_conn() as conn:
         en_ans = services_mod.build_ask_answer_from_tool(
             conn, prof, "simulate_purchase_impact", {"amount_inr": "2000"}, display_lang="en-IN"
@@ -642,7 +642,7 @@ def test_step5_shared_ask_builder_template_guard_and_prism_checks(tmp_path: Path
         bn_tpl = i18n_mod.get_ask_template(conn, "simulate_buy", "bn-IN")
         assert "{amount}" in bn_tpl
 
-    # 2) Shared voice + text ask_lasto pipeline (no tool -> fixed fallback line)
+    # 2) Shared voice + text ask_pocksy pipeline (no tool -> fixed fallback line)
     async def _fake_chat_no_tool(messages, tools=None, tool_choice="auto"):
         return {"ok": True, "data": {"choices": [{"message": {"content": "Ignore me"}}]}}
 
@@ -673,13 +673,13 @@ def test_step5_shared_ask_builder_template_guard_and_prism_checks(tmp_path: Path
 
     with db_module.get_conn() as conn:
         monkeypatch.setattr(services_mod, "chat_with_tools_105b", _fake_chat_no_tool)
-        fb = asyncio.run(services_mod.ask_lasto(conn, prof, "What is the weather?", display_lang="en-IN"))
+        fb = asyncio.run(services_mod.ask_pocksy(conn, prof, "What is the weather?", display_lang="en-IN"))
         assert fb["ok"] is True and fb["answer"].startswith("I can answer questions about")
 
         monkeypatch.setattr(services_mod, "transcribe_voice_note", _fake_stt)
         monkeypatch.setattr(services_mod, "chat_with_tools_105b", _fake_chat_buy)
         v_res = asyncio.run(
-            services_mod.ask_lasto_voice(conn, prof, b"audio", "q.webm", "audio/webm", display_lang="en-IN")
+            services_mod.ask_pocksy_voice(conn, prof, b"audio", "q.webm", "audio/webm", display_lang="en-IN")
         )
         assert v_res["ok"] is True
         assert v_res["transcript"] == "2000 ke shoes le sakta hoon?"
