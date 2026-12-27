@@ -31,6 +31,7 @@
       btn.addEventListener("click", function () {
         const target = btn.getAttribute("data-tab");
         if (!target) return;
+        if (navigator.vibrate) { try { navigator.vibrate(8); } catch (_e) {} }
         tabs.forEach(function (b) {
           const on = b === btn;
           b.classList.toggle("active", on);
@@ -45,6 +46,15 @@
       });
     });
   });
+
+  // Subtle haptic tap on primary interactive buttons (progressive enhancement)
+  document.addEventListener("click", function (ev) {
+    if (!navigator.vibrate) return;
+    const hit = ev.target && ev.target.closest && ev.target.closest(".btn-primary, .btn-chip, .mic-btn, .tabbar-add, .pip-icon-btn");
+    if (hit && !hit.disabled) {
+      try { navigator.vibrate(8); } catch (_e) {}
+    }
+  }, { passive: true });
 
   // Dropzone filename feedback & drag-over state
   document.querySelectorAll("[data-file-label]").forEach(function (inp) {

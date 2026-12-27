@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.i18n import UI_EN, build_lang_options_html, get_lang_spec
 
-ASSET_VER = "20261227h"
+ASSET_VER = "20261227o"
 
 
 def e(val: object) -> str:
@@ -181,7 +181,7 @@ def render_allowance_ruler(
           <div class="hero-kv"><span>{e(spent_label)}</span><strong>{e(spent_value)}</strong></div>
         </div>
       </div>
-      <div class="ruler-wrap" role="img" aria-label="Spent {spent_pct} percent of fixed daily allowance">
+      <div class="ruler-wrap" role="img" aria-label="Spent {spent_pct} percent of today's budget">
         <div class="ruler-track">
           <div class="{fill_cls}" style="width:{spent_pct}%"></div>
           {over_mark}
@@ -387,6 +387,7 @@ def render_page(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#fcfcfc">
+  <meta name="description" content="Know what you can spend today and make your money last.">
   {refresh_tag}
   <title>{e(title)}</title>
   <link rel="manifest" href="/manifest.webmanifest">

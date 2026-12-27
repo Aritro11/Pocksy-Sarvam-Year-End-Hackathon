@@ -21,13 +21,18 @@ from app.db import (
     ensure_account,
     get_active_display_lang,
     get_conn,
+    get_last_used_spending_account_id,
     get_money_accounted_for,
+    load_tx_facts,
     recalculate_today_snapshot,
+    record_savings_lock,
     record_transaction,
     today_iso,
 )
 from app.domain import format_inr, parse_inr_to_paise
+from app.domain.daily_budget import advance_inflow_date
 from app.domain.insights import check_statement_reconciliation
+from app.domain.proactive import get_frequent_spend_chips
 from app.domain.parsing import (
     extract_time_hhmm,
     extract_utr,
@@ -35,8 +40,9 @@ from app.domain.parsing import (
     normalize_account_key,
     normalize_status,
     parse_receipt_datetime,
+    parse_receipt_datetime_checked,
 )
-from app.i18n import SUPPORTED_LANGUAGES, get_lang_spec, get_ui_strings
+from app.i18n import get_lang_spec, get_ui_strings
 from app.routes.common import (
     ALLOWED_EXACT_MIMES,
     ALLOWED_MIME_PREFIXES,
@@ -61,13 +67,13 @@ from app.services import (
     transcribe_and_extract_voice,
     translate_and_cache,
 )
-from app.ui import ARCH_OVERLAY_SVG, e, render_page, render_sarvam_engine_strip
+from app.ui import ARCH_OVERLAY_SVG, e, render_page
 
 router = APIRouter()
 
 
 @router.get("/capture", response_class=HTMLResponse)
-async def capture_page(request: Request, note: str = "", tab: str = "shot") -> HTMLResponse:
+async def capture_page(request: Request, note: str = "", tab: str = "voice") -> HTMLResponse:
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         if profile is None:
@@ -84,9 +90,60 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
             "SELECT * FROM pending_invoices WHERE profile_id = ? AND status = 'pending' ORDER BY expected_date_iso ASC",
             (profile["id"],),
         ).fetchall()
+        last_acc_id = get_last_used_spending_account_id(conn, str(profile["id"]))
+        spend_accounts = conn.execute(
+            """
+            SELECT id, display_name FROM accounts
+            WHERE profile_id = ?
+              AND account_type IN ('spending', 'cash_pocket', 'upi_lite_pocket', 'credit_card')
+              AND needs_classification = 0
+            ORDER BY display_name ASC
+            """,
+            (profile["id"],),
+        ).fetchall()
+        facts_cap = load_tx_facts(conn, str(profile["id"]))
+    freq_chips = get_frequent_spend_chips(facts_cap, limit=4)
+    freq_html = (
+        '<div class="chip-row" style="margin-bottom:10px;">'
+        + "".join(
+            f'<form class="inline" action="/capture/manual" method="post">'
+            f'<input type="hidden" name="amount" value="{e(fc["amount_input"])}">'
+            f'<input type="hidden" name="payee" value="{e(fc["payee"])}">'
+            f'<input type="hidden" name="direction" value="debit">'
+            f'<input type="hidden" name="category" value="{e(fc["category"])}">'
+            f'<input type="hidden" name="date_iso" value="{e(today_iso())}">'
+            f'<button type="submit" class="btn-chip">+ {e(fc["payee"])} {e(fc["amount_label"])}</button>'
+            f'</form>'
+            for fc in freq_chips
+        )
+        + "</div>"
+        if freq_chips
+        else ""
+    )
+    sf_pct = int(profile["save_first_pct"] or 0) if "save_first_pct" in profile.keys() else 0
+    floor_paise = int(profile["floor_amount_paise"] or 0) if "floor_amount_paise" in profile.keys() else 0
+    shape = str(profile["cashflow_shape"] or "") if "cashflow_shape" in profile.keys() else ""
+    inflow_hint = (
+        f"Above your {format_inr(floor_paise)} base? Save the extra first."
+        if shape == "mixed" and floor_paise > 0
+        else (
+            "Extra income? Split into Set aside and spending balance."
+            if shape == "mixed"
+            else ("Counts once received." + (f" Suggests saving {sf_pct}%." if sf_pct > 0 else ""))
+        )
+    )
+
+    manual_acc_opts = "".join(
+        f'<option value="{e(a["id"])}"{" selected" if str(a["id"]) == (last_acc_id or "") else ""}>{e(a["display_name"])}</option>'
+        for a in spend_accounts
+    )
+    manual_cat_opts = "".join(
+        f'<option value="{c}">{c}</option>'
+        for c in ("Food", "Transport", "Bills", "Shopping", "Study", "Health", "Other")
+    )
 
     valid_tabs = {"shot", "voice", "type", "csv", "income"}
-    active = tab if tab in valid_tabs else "shot"
+    active = tab if tab in valid_tabs else "voice"
 
     jobs_html = "".join(
         f"""<a class="ledger-row" href="/receipts/{e(j['id'])}">
@@ -122,10 +179,6 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
     def _pane(key: str) -> str:
         return "pane active" if active == key else "pane"
 
-    spoken_opts = '<option value="unknown">Auto-detect (mixed / code-mix)</option>' + "".join(
-        f'<option value="{s.code}">{e(s.name)} ({e(s.native)})</option>' for s in SUPPORTED_LANGUAGES.values()
-    )
-
     capture_js = """
     <script>
     (function() {
@@ -140,19 +193,23 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
       const incAside = document.getElementById('inc_aside');
       const pvAside = document.getElementById('pvAside');
       const pvPool = document.getElementById('pvPool');
+      const sfPct = __SF_PCT__;
+      let asideTouched = false;
       function updateSplit() {
         const a = parseFloat((incAmt && incAmt.value || '0').replace(/,/g, '')) || 0;
+        if (!asideTouched && sfPct > 0 && incAside && a > 0) {
+          incAside.value = String(Math.round((a * sfPct) / 100));
+        }
         const s = parseFloat((incAside && incAside.value || '0').replace(/,/g, '')) || 0;
         if (pvAside) pvAside.textContent = '₹' + Math.max(0, Math.round(s)).toLocaleString('en-IN');
         if (pvPool) pvPool.textContent = '₹' + Math.max(0, Math.round(a - s)).toLocaleString('en-IN');
       }
       if (incAmt) incAmt.addEventListener('input', updateSplit);
-      if (incAside) incAside.addEventListener('input', updateSplit);
+      if (incAside) incAside.addEventListener('input', () => { asideTouched = true; updateSplit(); });
 
       const mic = document.getElementById('voiceBtn');
       const stage = document.getElementById('micStage');
       const status = document.getElementById('voiceStatus');
-      const spokenSel = document.getElementById('spokenLang');
       if (!mic || !navigator.mediaDevices || !window.MediaRecorder) {
         if (status) status.textContent = 'Microphone is unavailable in this browser. Switch to Type.';
         return;
@@ -183,7 +240,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
               const blob = new Blob(chunks, { type: cleanType });
               const fd = new FormData();
               fd.append('audio', blob, 'note.' + ext);
-              fd.append('spoken_lang', spokenSel ? spokenSel.value : 'unknown');
+              fd.append('spoken_lang', 'unknown');
               try {
                 const resp = await fetch('/capture/voice', { method: 'POST', body: fd });
                 const data = await resp.json();
@@ -223,7 +280,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
         }
       });
     })();
-    </script>"""
+    </script>""".replace("__SF_PCT__", str(sf_pct))
 
     mic_svg = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>'
     scan_svg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>'
@@ -240,9 +297,9 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
 
     <div class="tabs-shell">
       <div class="underline-tabs" role="tablist">
-        {_utab("shot", ui["tab_receipt"])}
         {_utab("voice", ui["tab_voice"])}
         {_utab("type", ui["tab_type"])}
+        {_utab("shot", ui["tab_receipt"])}
         {_utab("csv", ui["tab_csv"])}
         {_utab("income", ui["tab_inflow"])}
       </div>
@@ -253,7 +310,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
         <label class="drop-label grain" for="receiptFile">
           <div class="drop-icon">{scan_svg}</div>
           <span class="drop-title" id="receiptFileName">Choose screenshot or PDF</span>
-          <span class="drop-sub">Share directly from Navi, PhonePe, GPay, Paytm, or Slice. Upload here for BHIM.</span>
+          <span class="drop-sub">Upload a UPI screenshot or PDF receipt.</span>
         </label>
         <input id="receiptFile" class="file-hidden" type="file" name="media" data-file-label="receiptFileName" accept="image/png,image/jpeg,image/webp,image/*,application/pdf" required>
         <div class="field">
@@ -264,33 +321,67 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
       <form action="/capture/sample-receipt" method="post" style="margin-top:12px;">
         <button type="submit" class="btn-secondary">{e(ui['try_sample_receipt'])}</button>
       </form>
-      <div class="micro" style="text-align:center;margin-top:7px;">Uses a synthetic UPI receipt (no personal data).</div>
-      {f'<div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">Recent scans</h2></div></div><div class="group-card">{jobs_html}</div>' if jobs_html else ''}
+      <div class="micro" style="text-align:center;margin-top:7px;">Demo receipt · no personal data.</div>
+      {f'<div class="section-head"><h2 class="section-title">Recent scans</h2></div><div class="group-card">{jobs_html}</div>' if jobs_html else ''}
     </div>
 
     <div id="pane-voice" class="{_pane('voice')}">
       <div class="orb-panel">
-        <div class="mono-label" style="color:var(--green-800);margin-bottom:4px;">Saaras v4 · Auto-detect</div>
-        <div class="guide-line" style="text-align:center;margin:2px 0 12px;">{e(ui['voice_guide'])} Saved in <strong>{e(spec.name)}</strong>.</div>
-        <div style="text-align:center;margin-bottom:6px;">
-          <label for="spokenLang">Spoken language</label>
-          <select id="spokenLang">{spoken_opts}</select>
-        </div>
+        <div class="guide-line" style="text-align:center;margin:0 0 8px;">{e(ui['voice_guide'])}</div>
         <div id="micStage" class="mic-stage">
           <span class="pulse-ring r1"></span>
           <span class="pulse-ring r2"></span>
           <span class="pulse-ring r3"></span>
           <button type="button" id="voiceBtn" class="mic-btn" aria-label="Record voice note">{mic_svg}</button>
         </div>
-        <div class="mono-label" style="color:var(--green-800);margin:-8px 0 8px;">Tap orb to record · up to 30s</div>
-        <div id="voiceStatus" class="mic-hint">Example: “Aaj auto ko 60, chai 20 aur lunch 140 diya”</div>
+        <div class="mono-label" style="color:var(--indigo-800);margin:-6px 0 8px;">Tap to speak · auto-detect</div>
+        <div id="voiceStatus" class="mic-hint">“Aaj auto ko 60, chai 20 aur lunch 140 diya”</div>
       </div>
     </div>
 
     <div id="pane-type" class="{_pane('type')}">
+      {freq_html}
       <div class="group-card pad">
-        <div class="mono-label" style="color:var(--orange-800);margin-bottom:4px;">Sarvam 105B · Structured preview</div>
-        <div class="guide-line" style="margin-top:2px;">{e(ui['type_guide'])} Normalized to <strong>{e(spec.name)}</strong>.</div>
+        <div class="mono-label" style="margin-bottom:6px;">Quick entry</div>
+        <form action="/capture/manual" method="post">
+          <div class="grid-2">
+            <div>
+              <label for="man_amt">Amount (₹)</label>
+              <input id="man_amt" name="amount" type="text" inputmode="decimal" placeholder="140" required>
+            </div>
+            <div>
+              <label for="man_dir">Type</label>
+              <select id="man_dir" name="direction">
+                <option value="debit">Expense</option>
+                <option value="credit">Income</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="man_payee">Name</label>
+            <input id="man_payee" name="payee" type="text" placeholder="Canteen lunch" required>
+          </div>
+          <div class="grid-2 field">
+            <div>
+              <label for="man_cat">Category</label>
+              <select id="man_cat" name="category">{manual_cat_opts}</select>
+            </div>
+            <div>
+              <label for="man_date">Date</label>
+              <input id="man_date" name="date_iso" type="date" value="{e(today_iso())}" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="man_acc">Account</label>
+            <select id="man_acc" name="account_id">{manual_acc_opts}</select>
+          </div>
+          <button type="submit" class="btn-primary" style="margin-top:14px;">Save entry</button>
+        </form>
+      </div>
+
+      <div class="or-line">Or type naturally</div>
+      <div class="group-card pad">
+        <div class="guide-line" style="margin-top:0;">{e(ui['type_guide'])}</div>
         <form action="/capture/text" method="post">
           <input id="typedQuickInput" type="text" name="text" placeholder="chai 20, auto 60, canteen 120" required>
           <div class="chip-row" style="margin-top:11px;">
@@ -298,13 +389,13 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
             <button type="button" class="btn-chip" data-fill="lunch 140">lunch 140</button>
             <button type="button" class="btn-chip" data-fill="metro ko 45, snacks 30">metro ko 45, snacks 30</button>
           </div>
-          <button type="submit" class="btn-primary" style="margin-top:14px;">Preview extracted items</button>
+          <button type="submit" class="btn-secondary" style="margin-top:14px;">Preview</button>
         </form>
       </div>
     </div>
 
     <div id="pane-csv" class="{_pane('csv')}">
-      <div class="guide-line" style="margin-top:2px;">Exact UTR matches merge automatically.</div>
+      <div class="guide-line" style="margin-top:2px;">Duplicates merge automatically.</div>
       <form action="/capture/statement" method="post" enctype="multipart/form-data">
         <label class="drop-label warm grain" for="csvFile">
           <div class="drop-icon warm">{csv_svg}</div>
@@ -312,23 +403,23 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
           <span class="drop-sub">HDFC, SBI, ICICI, Axis, Kotak, or Slice.</span>
         </label>
         <input id="csvFile" class="file-hidden" type="file" name="statement" data-file-label="csvFileName" accept=".csv,text/csv" required>
-        <button type="submit" class="btn-primary" style="margin-top:12px;">Import CSV statement</button>
+        <button type="submit" class="btn-primary" style="margin-top:12px;">Import CSV</button>
       </form>
 
       <div class="or-line">Or PDF statement</div>
       <form action="/capture/pdf-statement" method="post" enctype="multipart/form-data">
         <label class="drop-label sage grain" for="pdfStmtFile" style="padding:20px 16px;">
           <div class="drop-icon sage" style="width:44px;height:44px;border-radius:14px;">{csv_svg}</div>
-          <span class="drop-title" id="pdfStmtFileName">Choose multi-page PDF statement</span>
-          <span class="drop-sub">Checks opening + credits − debits = closing.</span>
+          <span class="drop-title" id="pdfStmtFileName">Choose PDF statement</span>
+          <span class="drop-sub">Auto-checks totals.</span>
         </label>
         <input id="pdfStmtFile" class="file-hidden" type="file" name="statement_pdf" data-file-label="pdfStmtFileName" accept="application/pdf" required>
-        <button type="submit" class="btn-secondary" style="margin-top:10px;">Extract PDF statement</button>
+        <button type="submit" class="btn-secondary" style="margin-top:10px;">Import PDF</button>
       </form>
     </div>
 
     <div id="pane-income" class="{_pane('income')}">
-      <div class="guide-line" style="margin-top:2px;">Only confirmed credits enter your pool.</div>
+      <div class="guide-line" style="margin-top:2px;">{e(inflow_hint)}</div>
       <form action="/capture/income" method="post" class="group-card pad">
         <div class="grid-2">
           <div>
@@ -342,35 +433,33 @@ async def capture_page(request: Request, note: str = "", tab: str = "shot") -> H
         </div>
         <div class="split-preview">
           <div><div class="mono-label">{e(ui['set_aside'])}</div><strong id="pvAside">₹0</strong></div>
-          <div><div class="mono-label">To spending pool</div><strong id="pvPool" style="color:var(--green-700);">₹0</strong></div>
+          <div><div class="mono-label">To spending balance</div><strong id="pvPool" style="color:var(--green-700);">₹0</strong></div>
         </div>
         <div class="field">
           <label for="inc_src">Source</label>
           <input id="inc_src" name="source_label" type="text" placeholder="Allowance, salary, or client" required>
         </div>
         <div class="field">
-          <label for="inc_next">New next inflow date (optional)</label>
+          <label for="inc_next">Next income date (optional)</label>
           <input id="inc_next" name="next_inflow_date" type="date" value="">
         </div>
-        <button type="submit" class="btn-primary" style="margin-top:14px;">Save confirmed inflow</button>
+        <button type="submit" class="btn-primary" style="margin-top:14px;">Save income</button>
       </form>
 
-      <div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">{e(ui['pending_invoices'])}</h2></div></div>
-      <div class="micro" style="margin-bottom:6px;">Excluded until marked received.</div>
+      <div class="section-head"><h2 class="section-title">{e(ui['pending_invoices'])}</h2></div>
+      <div class="micro" style="margin-bottom:6px;">Counts once marked received.</div>
       {f'<div class="group-card">{inv_html}</div>' if inv_html else '<div class="group-card pad micro">No pending invoices.</div>'}
       <form action="/capture/invoice" method="post" class="group-card pad" style="margin-top:10px;">
         <div class="grid-2">
-          <input name="client_name" type="text" placeholder="Client or source" required>
-          <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" required>
+          <input name="client_name" type="text" placeholder="Client or source" aria-label="Client or source" required>
+          <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" aria-label="Invoice amount" required>
         </div>
         <div class="grid-2" style="margin-top:8px;">
-          <input name="expected_date_iso" type="date" value="{e(default_due)}" required>
-          <button type="submit" class="btn-secondary" style="min-height:44px;">Track invoice</button>
+          <input name="expected_date_iso" type="date" value="{e(default_due)}" aria-label="Expected date" required>
+          <button type="submit" class="btn-secondary" style="min-height:44px;">Add invoice</button>
         </div>
       </form>
     </div>
-
-    {render_sarvam_engine_strip()}
     """
     return render_page(
         "Pocksy: Add entry",
@@ -424,63 +513,91 @@ async def _run_document_ai_job(job_id: str, file_bytes: bytes, filename: str, co
                             account_type_hint=type_hint,
                             needs_classification=True,
                         )
-                direction = str(parsed.get("direction") or "debit").lower()
-                if direction not in {"debit", "credit"}:
-                    direction = "debit"
+                raw_dir = str(parsed.get("direction") or "").strip().lower()
+                dir_valid = raw_dir in {"debit", "credit"}
+                direction = raw_dir if dir_valid else "debit"
                 dt_raw = parsed.get("payment_date_time")
-                tx_date = parse_receipt_datetime(dt_raw, fallback_date_iso=today_iso())
+                tx_date, date_fallback = parse_receipt_datetime_checked(dt_raw, fallback_date_iso=today_iso())
                 tx_time = extract_time_hhmm(dt_raw)
                 utr = extract_utr(str(parsed.get("utr_or_ref") or ""))
                 payee_raw = str(parsed.get("payee_or_sender") or parsed.get("app_name") or "UPI receipt")
-                payee = (
-                    await translate_and_cache(conn, payee_raw, target_lang=display_lang, source_lang="en-IN", has_key=sarvam_configured())
-                    if display_lang != "en-IN"
-                    else payee_raw
-                )
-                # Sarvam Prism checks: auto-category above high threshold, near-miss self-transfer, duplicate hint (never auto-merges)
-                cat = "Other"
-                extra_reason: str | None = None
-                if direction == "debit" and sarvam_configured():
-                    cat, conf_val, needs_check = await suggest_category_with_prism(payee_raw, str(job["share_text"] or ""))
-                    if needs_check:
-                        extra_reason = "low_confidence_category"
-                    confs = {**(confs or {}), "prism_category_conf": conf_val}
-                prism_checks = await evaluate_prism_tx_checks(
-                    conn,
-                    profile,
-                    date_iso=tx_date,
-                    amount_paise=amt_paise,
-                    direction=direction,
-                    payee=payee_raw,
-                    source="screenshot",
-                    tx_time_hhmm=tx_time,
-                    has_key=sarvam_configured(),
-                )
-                if not extra_reason and prism_checks.get("extra_review_reason"):
-                    extra_reason = str(prism_checks["extra_review_reason"])
-                if prism_checks.get("prism_dup_hint"):
-                    confs = {**(confs or {}), "prism_dup_hint": str(prism_checks["prism_dup_hint"])}
 
-                tx_res = record_transaction(
-                    conn,
-                    profile,
-                    date_iso=tx_date,
-                    amount_paise=amt_paise,
-                    direction=direction,
-                    payee=payee,
-                    category=cat,
-                    utr=utr,
-                    account_id=account_id,
-                    source="screenshot",
-                    raw_note=str(job["share_text"] or payee_raw),
-                    receipt_file_path=str(job["saved_path"]),
-                    tx_time_hhmm=tx_time,
-                    confidence_json=json.dumps(confs) if confs else None,
-                    source_lang="en-IN",
-                    extra_review_reason=extra_reason,
+                amt_conf = confs.get("amount_inr") if isinstance(confs.get("amount_inr"), (int, float)) else None
+                dir_conf = confs.get("direction") if isinstance(confs.get("direction"), (int, float)) else None
+                must_confirm = (
+                    pay_status == "pending"
+                    or not dir_valid
+                    or (amt_conf is not None and amt_conf < 0.75)
+                    or (dir_conf is not None and dir_conf < 0.75)
                 )
-                linked_tx_id = tx_res.get("tx_id")
-                tx_action = str(tx_res.get("status") or "")
+                if must_confirm:
+                    stage_id = _create_stage(
+                        str(profile["id"]),
+                        "screenshot",
+                        f"{payee_raw} ({pay_status})",
+                        "en-IN",
+                        [
+                            {
+                                "payee": payee_raw[:100],
+                                "amount_paise": amt_paise,
+                                "direction": direction,
+                                "category": "Other",
+                                "date_iso": tx_date,
+                            }
+                        ],
+                    )
+                    status = "needs_confirm"
+                    tx_action = f"stage:{stage_id}"
+                else:
+                    payee = (
+                        await translate_and_cache(conn, payee_raw, target_lang=display_lang, source_lang="en-IN", has_key=sarvam_configured())
+                        if display_lang != "en-IN"
+                        else payee_raw
+                    )
+                    # Sarvam Prism checks: auto-category above high threshold, near-miss self-transfer, duplicate hint (never auto-merges)
+                    cat = "Other"
+                    extra_reason: str | None = "check_date" if (dt_raw and date_fallback) else None
+                    if direction == "debit" and sarvam_configured():
+                        cat, conf_val, needs_check = await suggest_category_with_prism(payee_raw, str(job["share_text"] or ""))
+                        if needs_check:
+                            extra_reason = "low_confidence_category"
+                        confs = {**(confs or {}), "prism_category_conf": conf_val}
+                    prism_checks = await evaluate_prism_tx_checks(
+                        conn,
+                        profile,
+                        date_iso=tx_date,
+                        amount_paise=amt_paise,
+                        direction=direction,
+                        payee=payee_raw,
+                        source="screenshot",
+                        tx_time_hhmm=tx_time,
+                        has_key=sarvam_configured(),
+                    )
+                    if not extra_reason and prism_checks.get("extra_review_reason"):
+                        extra_reason = str(prism_checks["extra_review_reason"])
+                    if prism_checks.get("prism_dup_hint"):
+                        confs = {**(confs or {}), "prism_dup_hint": str(prism_checks["prism_dup_hint"])}
+
+                    tx_res = record_transaction(
+                        conn,
+                        profile,
+                        date_iso=tx_date,
+                        amount_paise=amt_paise,
+                        direction=direction,
+                        payee=payee,
+                        category=cat,
+                        utr=utr,
+                        account_id=account_id,
+                        source="screenshot",
+                        raw_note=str(job["share_text"] or payee_raw),
+                        receipt_file_path=str(job["saved_path"]),
+                        tx_time_hhmm=tx_time,
+                        confidence_json=json.dumps(confs) if confs else None,
+                        source_lang="en-IN",
+                        extra_review_reason=extra_reason,
+                    )
+                    linked_tx_id = tx_res.get("tx_id")
+                    tx_action = str(tx_res.get("status") or "")
 
         conn.execute(
             "UPDATE capture_jobs SET parse_status = ?, parse_result_json = ?, linked_tx_id = ?, tx_action = ? WHERE id = ?",
@@ -636,6 +753,62 @@ async def capture_voice(request: Request, audio: UploadFile = File(...), spoken_
     })
 
 
+@router.post("/capture/manual")
+async def capture_manual(
+    request: Request,
+    amount: str = Form(...),
+    payee: str = Form(...),
+    direction: str = Form(default="debit"),
+    category: str = Form(default="Other"),
+    date_iso: str = Form(default=""),
+    account_id: str = Form(default=""),
+) -> RedirectResponse:
+    """Deterministic zero-AI manual expense/income entry."""
+    amt_paise = parse_inr_to_paise(amount)
+    if not amt_paise or amt_paise <= 0:
+        return RedirectResponse(url="/capture?tab=type&note=Enter+a+valid+amount", status_code=303)
+    dir_val = "credit" if direction == "credit" else "debit"
+    cat_val = category if category in {"Food", "Transport", "Bills", "Shopping", "Study", "Health", "Other", "Income"} else "Other"
+    if dir_val == "credit":
+        cat_val = "Income"
+    dt_val = date_iso.strip() or today_iso()
+    try:
+        date.fromisoformat(dt_val)
+    except ValueError:
+        dt_val = today_iso()
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        acc_id: str | None = None
+        if account_id.strip():
+            owned = conn.execute(
+                "SELECT id FROM accounts WHERE id = ? AND profile_id = ?",
+                (account_id.strip(), profile["id"]),
+            ).fetchone()
+            if owned is None:
+                raise HTTPException(status_code=404, detail="Account not found")
+            acc_id = str(owned["id"])
+        res = record_transaction(
+            conn,
+            profile,
+            date_iso=dt_val,
+            amount_paise=amt_paise,
+            direction=dir_val,
+            payee=payee.strip() or ("Income" if dir_val == "credit" else "Expense"),
+            category=cat_val,
+            account_id=acc_id,
+            source="manual",
+            explicit_kind="income" if dir_val == "credit" else "expense",
+        )
+        conn.commit()
+    prefix = "+" if dir_val == "credit" else ""
+    return RedirectResponse(
+        url=f"/?msg=saved&undo_tx={res['tx_id']}&logged_amt={prefix}{format_inr(amt_paise)}",
+        status_code=303,
+    )
+
+
 @router.post("/capture/text")
 async def capture_text(request: Request, text: str = Form(...)) -> RedirectResponse:
     raw = text.strip()
@@ -709,7 +882,7 @@ async def view_stage(request: Request, stage_id: str) -> HTMLResponse:
 async def confirm_stage(stage_id: str, request: Request) -> RedirectResponse:
     form = await request.form()
     count = int(form.get("count") or 0)
-    last_tx_id = ""
+    saved_ids: list[str] = []
     total_paise = 0
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
@@ -741,12 +914,15 @@ async def confirm_stage(stage_id: str, request: Request) -> RedirectResponse:
                 raw_note=str(stage["transcript"]),
                 source_lang=str(stage["detected_lang"] or ""),
             )
-            last_tx_id = str(res.get("tx_id") or "")
+            tx_id = str(res.get("tx_id") or "")
+            if tx_id:
+                saved_ids.append(tx_id)
             total_paise += paise
         conn.execute("DELETE FROM staged_entries WHERE id = ?", (stage_id,))
         conn.commit()
+    undo_param = ",".join(saved_ids)
     return RedirectResponse(
-        url=f"/?msg=saved&undo_tx={last_tx_id}&logged_amt={format_inr(total_paise)}",
+        url=f"/?msg=saved&undo_tx={undo_param}&logged_amt={format_inr(total_paise)}",
         status_code=303,
     )
 
@@ -759,11 +935,15 @@ async def capture_statement(request: Request, statement: UploadFile = File(...))
     rows = parse_csv_statement(raw, fallback_date_iso=today_iso())
     inserted = 0
     merged = 0
+    fallback_dates = 0
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         for r in rows:
+            d_fb = bool(r.get("date_fallback"))
+            if d_fb:
+                fallback_dates += 1
             res = record_transaction(
                 conn,
                 profile,
@@ -774,6 +954,7 @@ async def capture_statement(request: Request, statement: UploadFile = File(...))
                 utr=r["utr"],
                 source="statement",
                 raw_note=r["raw_note"],
+                extra_review_reason="check_date" if d_fb else None,
             )
             if res["status"] == "merged":
                 merged += 1
@@ -781,8 +962,9 @@ async def capture_statement(request: Request, statement: UploadFile = File(...))
                 inserted += 1
         # CSV import never counts as a balance check; keep last_balance_checked_at untouched.
         conn.commit()
+    fb_note = f",+{fallback_dates}+date(s)+need+review" if fallback_dates else ""
     return RedirectResponse(
-        url=f"/capture?tab=csv&note=Imported+{inserted}+new,+merged+{merged}+exact+UTR+matches",
+        url=f"/capture?tab=csv&note=Imported+{inserted}+new,+merged+{merged}+exact+UTR+matches{fb_note}",
         status_code=303,
     )
 
@@ -832,7 +1014,8 @@ async def capture_pdf_statement(request: Request, statement_pdf: UploadFile = Fi
                 continue
             desc = str(item.get("description") or "PDF row").strip()
             utr = extract_utr(str(item.get("utr_or_ref") or "")) or extract_utr(desc)
-            dt = parse_receipt_datetime(str(item.get("date") or ""), fallback_date_iso=today_iso())
+            raw_dt = str(item.get("date") or "")
+            dt, d_fb = parse_receipt_datetime_checked(raw_dt, fallback_date_iso=today_iso())
             tx_res = record_transaction(
                 conn,
                 profile,
@@ -843,6 +1026,7 @@ async def capture_pdf_statement(request: Request, statement_pdf: UploadFile = Fi
                 utr=utr,
                 source="pdf_statement",
                 raw_note=desc[:200],
+                extra_review_reason="check_date" if d_fb else None,
             )
             if tx_res["status"] == "merged":
                 merged += 1
@@ -882,6 +1066,8 @@ async def capture_income(
         )
         # Never mutate accounts.balance_paise here; balance is derived from checkpoint + transactions.
         conn.execute("UPDATE profiles SET set_aside_paise = set_aside_paise + ? WHERE id = ?", (aside_paise, profile["id"]))
+        if aside_paise > 0:
+            record_savings_lock(conn, str(profile["id"]), aside_paise, kind="inflow_lock", note=source_label.strip() or "Income")
         res = record_transaction(
             conn,
             profile,
@@ -903,7 +1089,12 @@ async def capture_income(
                 date_changed = True
             except ValueError:
                 pass
-        if was_overdue or date_changed:
+        elif was_overdue:
+            cadence = str(profile["inflow_cadence"] or "monthly") if "inflow_cadence" in profile.keys() else "monthly"
+            rolled = advance_inflow_date(str(profile["next_inflow_date"]), cadence, int(profile["cycle_days"] or 30))
+            conn.execute("UPDATE profiles SET next_inflow_date = ? WHERE id = ?", (rolled, profile["id"]))
+            date_changed = True
+        if was_overdue or date_changed or aside_paise > 0:
             recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(
@@ -946,12 +1137,17 @@ async def confirm_invoice(request: Request, inv_id: str) -> RedirectResponse:
         inv = conn.execute("SELECT * FROM pending_invoices WHERE id = ? AND profile_id = ?", (inv_id, profile["id"])).fetchone()
         if inv is None:
             raise HTTPException(status_code=404, detail="Invoice not found")
+        cur = conn.execute(
+            "UPDATE pending_invoices SET status = 'received' WHERE id = ? AND profile_id = ? AND status = 'pending'",
+            (inv_id, profile["id"]),
+        )
+        if cur.rowcount == 0:
+            return RedirectResponse(url="/capture?tab=income&note=Invoice+already+marked+received", status_code=303)
         _, was_overdue = _days_until_with_status(
             str(profile["next_inflow_date"]),
             today_iso(),
             int(profile["cycle_days"] or 30),
         )
-        conn.execute("UPDATE pending_invoices SET status = 'received' WHERE id = ?", (inv_id,))
         # Never mutate accounts.balance_paise here; balance is derived from checkpoint + transactions.
         record_transaction(
             conn,
@@ -969,6 +1165,48 @@ async def confirm_invoice(request: Request, inv_id: str) -> RedirectResponse:
             recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/?msg=saved", status_code=303)
+
+
+_REDACTED_KEYS = {
+    "url",
+    "signed_url",
+    "presigned_url",
+    "download_url",
+    "upload_url",
+    "file_url",
+    "image_url",
+    "document_url",
+    "s3_url",
+    "access_key",
+    "credential",
+    "signature",
+}
+
+
+def _redact_sensitive_json(obj: Any) -> Any:
+    """Strip presigned S3 URLs and AWS credential metadata before rendering raw JSON in UI."""
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if kl in _REDACTED_KEYS or "credential" in kl or "signature" in kl or "amz-" in kl:
+                cleaned[k] = "[redacted]"
+            else:
+                cleaned[k] = _redact_sensitive_json(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_redact_sensitive_json(item) for item in obj]
+    if isinstance(obj, str) and ("x-amz-" in obj.lower() or "amazonaws.com" in obj.lower()):
+        return "[redacted URL]"
+    return obj
+
+
+def _sanitize_receipt_json(raw_json: str) -> str:
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return raw_json
+    return json.dumps(_redact_sensitive_json(parsed), ensure_ascii=False, indent=2)
 
 
 @router.get("/receipts/{job_id}", response_class=HTMLResponse)
@@ -990,11 +1228,12 @@ async def view_receipt(request: Request, job_id: str) -> HTMLResponse:
     auto_refresh = 2 if status == "processing" else None
     raw_json = row["parse_result_json"]
 
-    tl_cls2 = "done" if status == "parsed" else ("active" if status == "processing" else "")
-    tl_cls3 = "done" if status == "parsed" else ""
+    tl_cls2 = "done" if status in {"parsed", "needs_confirm"} else ("active" if status == "processing" else "")
+    tl_cls3 = "done" if status == "parsed" else ("active" if status == "needs_confirm" else "")
     tx_action = str(row["tx_action"] or "")
-    step3_label = "Merged" if tx_action == "merged" else "Logged"
-    outcome_label = "Merged by exact UTR match" if tx_action == "merged" else "Added to ledger"
+    stage_ref = tx_action[6:] if tx_action.startswith("stage:") else ""
+    step3_label = "Confirm" if status == "needs_confirm" else ("Merged" if tx_action == "merged" else "Logged")
+    outcome_label = "Needs confirmation" if status == "needs_confirm" else ("Merged by exact UTR match" if tx_action == "merged" else "Added to ledger")
 
     timeline_html = f"""
     <div class="timeline">
@@ -1014,13 +1253,19 @@ async def view_receipt(request: Request, job_id: str) -> HTMLResponse:
 
     if not raw_json:
         detail_html = (
-            '<div class="sub">Reading receipt with Sarvam Document AI...</div>'
+            '<div class="sub">Reading receipt...</div>'
             if status == "processing"
-            else f'<div class="sub">Add SARVAM_API_KEY in .env.local to scan receipts.</div>{retry_html}'
+            else f'<div class="sub">Add your API key in .env.local to scan receipts.</div>{retry_html}'
         )
     else:
-        outer = json.loads(raw_json)
-        if not outer.get("ok"):
+        try:
+            outer = json.loads(raw_json)
+        except json.JSONDecodeError:
+            outer = None
+        if not isinstance(outer, dict):
+            detail_html = '<div class="sub">Finalizing receipt extraction...</div>'
+            auto_refresh = 2
+        elif not outer.get("ok"):
             detail_html = f'<div class="warn-callout">{e(outer.get("error") or "Scan failed. Try uploading a clearer image.")}</div>{retry_html}'
         else:
             parsed = (outer.get("data") or {}).get("result") or {}
@@ -1048,20 +1293,27 @@ async def view_receipt(request: Request, job_id: str) -> HTMLResponse:
                     ("Status", "status"),
                 ]
             )
+            pill_cls = "warn" if status == "needs_confirm" else "ok"
+            confirm_cta = (
+                f'<a href="/capture/stage/{e(stage_ref)}" class="btn-primary" style="margin-top:12px;">Review &amp; confirm entry</a>'
+                if stage_ref
+                else ""
+            )
             detail_html = f"""
             <div class="twilight-card" style="margin-bottom:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <span class="pill ok">{e(outcome_label)}</span>
-                <span class="mono-label" style="color:var(--tx-inverse-2);">{e(elapsed)}s · Document AI</span>
+                <span class="pill {pill_cls}">{e(outcome_label)}</span>
+                <span class="mono-label" style="color:var(--tx-inverse-2);">{e(elapsed)}s</span>
               </div>
               <div class="hero-amount" style="margin:12px 0 4px;">{e('₹' + str(parsed['amount_inr']) if parsed.get('amount_inr') else 'Unknown')}</div>
               <div style="font-size:14px;color:var(--tx-inverse-2);">{e(parsed.get('payee_or_sender') or 'Unknown payee')}</div>
             </div>
-            <div class="group-card pad">
+            {confirm_cta}
+            <div class="group-card pad" style="margin-top:{'12px' if confirm_cta else '0'};">
               {rows_html}
               <details>
                 <summary>Raw JSON output</summary>
-                <pre>{e(raw_json)}</pre>
+                <pre>{e(_sanitize_receipt_json(raw_json))}</pre>
               </details>
             </div>"""
 

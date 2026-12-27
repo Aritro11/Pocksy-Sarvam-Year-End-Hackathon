@@ -9,17 +9,19 @@ PAISE_PER_RUPEE = 100
 _NON_NUMERIC_RE = re.compile(r"[₹,\s]|(?i:rs\.?|inr)")
 
 
-def parse_inr_to_paise(raw: str | int | float | None) -> int | None:
-    """Parse values like '1,110', '991.76', '₹2,000', or 385 into exact positive/zero integer paise.
+def parse_inr_to_paise(raw: str | int | float | None, *, allow_negative: bool = False) -> int | None:
+    """Parse values like '1,110', '991.76', '₹2,000', or 385 into exact integer paise.
 
     Uses Decimal (never binary float) to avoid rounding drift.
-    Returns None if the input cannot be parsed cleanly.
+    Returns None if the input cannot be parsed cleanly (or if negative when allow_negative=False).
     """
     if raw is None:
         return None
     if isinstance(raw, bool):
         return None
     if isinstance(raw, int):
+        if raw < 0 and not allow_negative:
+            return None
         return raw * PAISE_PER_RUPEE
     if isinstance(raw, float):
         text = str(raw)
@@ -28,13 +30,14 @@ def parse_inr_to_paise(raw: str | int | float | None) -> int | None:
     if not text:
         return None
     cleaned = _NON_NUMERIC_RE.sub("", text).rstrip("/-")
+    cleaned = cleaned.replace("−", "-")
     if not cleaned:
         return None
     try:
         dec = Decimal(cleaned)
     except InvalidOperation:
         return None
-    if dec < 0:
+    if dec < 0 and not allow_negative:
         return None
     paise = int((dec * PAISE_PER_RUPEE).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     return paise

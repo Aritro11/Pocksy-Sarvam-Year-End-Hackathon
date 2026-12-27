@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 from typing import Any
 import uuid
@@ -15,18 +16,24 @@ from app.db import (
     get_active_display_lang,
     get_conn,
     get_money_accounted_for,
+    get_monthly_savings_summary,
     get_or_lock_today_snapshot,
     get_week_start_iso,
     load_tx_facts,
+    recalculate_today_snapshot,
+    record_transaction,
     today_iso,
 )
 from app.domain import format_inr, parse_inr_to_paise
+from app.domain.daily_budget import compute_suggested_cap_paise, normalize_saving_style
 from app.domain.insights import (
     compute_category_totals,
     compute_pacing_series,
     compute_promise_progress,
+    compute_rolling_consistency,
     compute_worth_it_summary,
     detect_recurring_spends,
+    evaluate_structured_promise,
     income_pattern_label_and_note,
 )
 from app.i18n import get_ui_strings
@@ -46,6 +53,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         ui = get_ui_strings(conn, lang)
         snap = get_or_lock_today_snapshot(conn, profile)
         accounted = get_money_accounted_for(conn, profile)
+        monthly_savings = get_monthly_savings_summary(conn, profile)
         accounts_all = conn.execute("SELECT * FROM accounts WHERE profile_id = ?", (profile["id"],)).fetchall()
         spending_accounts = conn.execute(
             "SELECT * FROM accounts WHERE profile_id = ? AND account_type IN ('spending','cash_pocket','upi_lite_pocket') ORDER BY display_name",
@@ -73,6 +81,13 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             "SELECT * FROM goal_sweeps WHERE profile_id = ? ORDER BY for_date_iso DESC LIMIT 10",
             (profile["id"],),
         ).fetchall()
+        snap_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT date_iso, opening_allowed_paise FROM daily_snapshots WHERE profile_id = ? ORDER BY date_iso DESC LIMIT 14",
+                (profile["id"],),
+            ).fetchall()
+        ]
         facts = load_tx_facts(conn, str(profile["id"]))
 
     valid_tabs = {"balances", "bills", "insights", "promise", "worth"}
@@ -103,6 +118,19 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         return "pane active" if active == key else "pane"
 
     rail_labels = {"spending": "Bank", "upi_lite_pocket": "UPI Lite", "cash_pocket": "Cash"}
+    unassigned_delta = int(derived.get("unassigned_delta_paise") or 0)
+    unassigned_row_html = (
+        f"""<div class="bal-row">
+          <div style="min-width:0;">
+            <div style="font-size:13.5px;font-weight:600;color:var(--tx-2);">Unassigned entries</div>
+            <div class="micro">Logged without an account</div>
+          </div>
+          <div class="num" style="font-size:14px;font-weight:600;color:var(--tx-2);flex-shrink:0;">{'+' if unassigned_delta > 0 else '−'}{e(format_inr(abs(unassigned_delta)))}</div>
+        </div>"""
+        if unassigned_delta != 0
+        else ""
+    )
+
     acc_rows = "".join(
         f"""<div class="bal-row">
           <div style="min-width:0;">
@@ -115,7 +143,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
           </div>
         </div>"""
         for a in spending_accounts
-    )
+    ) + unassigned_row_html
 
     target_paise = int(profile["set_aside_target_paise"] or 0) if "set_aside_target_paise" in profile.keys() else 0
     target_label = str(profile["set_aside_label"] or "") if "set_aside_label" in profile.keys() else ""
@@ -125,6 +153,11 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         str(profile["income_pattern"]),
         set_aside_paise=snap["set_aside_paise"],
         opening_allowed_paise=snap["view"].opening_allowed_paise,
+        cashflow_shape=str(snap["cashflow_shape"]),
+        saving_style=str(snap["saving_style"]),
+        target_runway_days=int(snap["target_runway_days"]),
+        cycle_cap_paise=int(snap["cycle_cap_paise"]),
+        floor_amount_paise=int(snap["floor_amount_paise"]),
     )
     goal_summary = str(profile["resolution_goal_summary"] or profile["resolution_text"] or "").strip()
 
@@ -135,8 +168,9 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             <span class="num" style="font-weight:600;">{e(format_inr(int(b['amount_paise'])))}</span>
           </div>
           <div class="chip-row">
+            {f'<form class="inline" action="/review/bills/{e(b["id"])}/pay" method="post"><button type="submit" class="btn-chip primary">Pay &amp; mark paid</button></form>' if not int(b['is_paid']) else ''}
             <form class="inline" action="/review/bills/{e(b['id'])}/toggle" method="post">
-              <button type="submit" class="btn-chip {'pos' if int(b['is_paid']) else 'primary'}">{'Paid' if int(b['is_paid']) else 'Mark paid'}</button>
+              <button type="submit" class="btn-chip {'pos' if int(b['is_paid']) else ''}">{'Paid' if int(b['is_paid']) else 'Mark paid'}</button>
             </form>
             <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post">
               <button type="submit" class="btn-chip">Remove</button>
@@ -158,6 +192,168 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         </div>"""
         for sw in sweeps
     ) or '<div class="micro" style="padding:6px 0;">No leftover sweeps recorded yet.</div>'
+
+    goal_plan = snap["goals_plan"]
+    unalloc_aside = int(goal_plan["unallocated_set_aside_paise"])
+    goal_items_html = []
+    for g in goal_plan["goals"]:
+        gid = str(g["id"])
+        g_status = str(g["status"])
+        if g_status in {"bought", "skipped"}:
+            continue
+        prio_cls = "warn" if g["priority"] == "must" else ("ok" if g["priority"] == "want" else "")
+        kind_lbl = "Planned buy" if g["kind"] == "planned_buy" else "Savings goal"
+        req_txt = (
+            f" · Need {format_inr(int(g['required_per_day_paise']))}/d"
+            if g.get("required_per_day_paise") and g_status == "active"
+            else ""
+        )
+        due_txt = f" · by {friendly_date(str(g['target_date_iso']))}" if g.get("target_date_iso") else ""
+        can_fund = min(unalloc_aside, max(0, int(g["remaining_paise"])))
+        fund_btn = (
+            f'<form class="inline" action="/review/goals/{e(gid)}/fund" method="post">'
+            f'<input type="hidden" name="amount_paise" value="{can_fund}">'
+            f'<button type="submit" class="btn-chip primary">Fund {e(format_inr(can_fund))}</button></form>'
+            if can_fund > 0 and g_status == "active"
+            else ""
+        )
+        buy_btn = (
+            f'<form class="inline" action="/review/goals/{e(gid)}/buy" method="post">'
+            f'<button type="submit" class="btn-chip primary">Mark bought</button></form>'
+            if g["kind"] == "planned_buy" and g_status in {"active", "funded"}
+            else ""
+        )
+        toggle_act = "resume" if g_status == "paused" else "pause"
+        toggle_lbl = "Resume" if g_status == "paused" else "Pause"
+        goal_items_html.append(
+            f"""<div class="open-row">
+              <div class="open-row-top">
+                <span><strong>{e(g['name'])}</strong> <span class="pill {prio_cls}">{e(str(g['priority']).capitalize())}</span></span>
+                <span class="num" style="font-weight:600;">{e(format_inr(int(g['saved_paise'])))} / {e(format_inr(int(g['target_paise'])))}</span>
+              </div>
+              <div class="micro">{e(kind_lbl)}{e(due_txt)}{e(req_txt)}{' · Paused' if g_status == 'paused' else ''}</div>
+              <div class="cmp-track" style="margin:6px 0;height:6px;"><div class="cmp-bar pos" style="width:{int(g['percent'])}%"></div></div>
+              <div class="chip-row">
+                {fund_btn}
+                {buy_btn}
+                <form class="inline" action="/review/goals/{e(gid)}/status" method="post">
+                  <input type="hidden" name="action" value="{toggle_act}">
+                  <button type="submit" class="btn-chip">{toggle_lbl}</button>
+                </form>
+                <form class="inline" action="/review/goals/{e(gid)}/status" method="post" onsubmit="return confirm('Skip this goal and return its saved money to unallocated Set aside?');">
+                  <input type="hidden" name="action" value="skip">
+                  <button type="submit" class="btn-chip">Skip</button>
+                </form>
+              </div>
+            </div>"""
+        )
+
+    shortfall_note = (
+        f'<div class="warn-callout" style="margin-bottom:8px;">Goals need {e(format_inr(int(goal_plan["total_required_per_day_paise"])))}/day vs {e(format_inr(int(snap["view"].opening_allowed_paise)))}/day available. Focus on Must goals or push a date back.</div>'
+        if int(goal_plan["shortfall_per_day_paise"]) > 0
+        else ""
+    )
+    unlock_form = (
+        f"""<form action="/review/set-aside/unlock" method="post" class="open-row" onsubmit="return confirm('Unlocking moves money back to spending cash and slows your goals. Continue?');">
+          <div class="open-row-top" style="flex-wrap:wrap;gap:8px;">
+            <span class="micro" style="white-space:nowrap;">Free Set aside: <strong>{e(format_inr(unalloc_aside))}</strong></span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input name="amount" type="text" inputmode="decimal" placeholder="₹" aria-label="Amount to unlock" style="width:90px;height:32px;" required>
+              <button type="submit" class="btn-chip">Unlock</button>
+            </div>
+          </div>
+        </form>"""
+        if unalloc_aside > 0
+        else ""
+    )
+    goals_manager_html = f"""
+      <div class="section-head" style="margin-top:0;"><h2 class="section-title">Goals &amp; Planned buys</h2><span class="pill">{e(format_inr(unalloc_aside))} free</span></div>
+      {shortfall_note}
+      <div class="group-card">{''.join(goal_items_html) or '<div class="micro pad">Add a savings goal (Laptop ₹5,000) or planned buy (Card reader ₹500).</div>'}{unlock_form}</div>
+      <form action="/review/goals" method="post" class="group-card pad" style="margin-top:10px;">
+        <div class="mono-label" style="margin-bottom:6px;">Add goal or planned buy</div>
+        <div class="grid-2">
+          <input name="name" type="text" placeholder="e.g. Laptop fund" aria-label="Goal name" autocomplete="off" required>
+          <input name="target" type="text" inputmode="decimal" placeholder="₹ target" aria-label="Goal amount" autocomplete="off" required>
+        </div>
+        <div class="grid-2" style="margin-top:8px;">
+          <select name="kind" aria-label="Goal type">
+            <option value="save_goal">Savings goal</option>
+            <option value="planned_buy">Planned buy</option>
+          </select>
+          <select name="priority" aria-label="Priority">
+            <option value="must">Must</option>
+            <option value="want" selected>Want</option>
+            <option value="someday">Someday</option>
+          </select>
+        </div>
+        <div class="grid-2" style="margin-top:8px;">
+          <input name="target_date_iso" type="date" aria-label="Target date">
+          <button type="submit" class="btn-secondary" style="min-height:44px;">Add goal</button>
+        </div>
+      </form>"""
+
+    sw_m = int(monthly_savings["swept_month_paise"])
+    sw_cnt = int(monthly_savings["swept_count"])
+    lk_m = int(monthly_savings["locked_month_paise"])
+    tot_m = int(monthly_savings["total_saved_month_paise"])
+    sw_word = "sweep" if sw_cnt == 1 else "sweeps"
+    av_m = int(monthly_savings["skipped_month_paise"])
+    gp = snap["goal_pacing"]
+    pace_note = ""
+    if gp["status"] == "active" and gp["required_per_day_paise"]:
+        pace_note = f' · Need {format_inr(int(gp["required_per_day_paise"]))}/day ({format_inr(int(gp["required_per_week_paise"]))}/wk)'
+    elif gp["status"] == "achieved":
+        pace_note = " · Goal reached"
+    elif gp["status"] == "overdue":
+        pace_note = f' · Target date passed ({format_inr(int(gp["remaining_paise"]))} remaining)'
+    goal_saved_html = f"""
+      <div class="group-card pad" style="margin-bottom:10px;">
+        <div class="mono-label">Saved in {e(monthly_savings['month_label'])}</div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:4px;">
+          <strong style="font-family:var(--font-display);font-size:24px;font-weight:500;color:var(--tx);">{e(format_inr(tot_m))}</strong>
+          <span class="micro">{e(format_inr(lk_m))} locked · {sw_cnt} leftover {sw_word} ({e(format_inr(sw_m))})</span>
+        </div>
+        <div class="micro" style="margin-top:4px;">Total Set aside: <strong>{e(format_inr(snap['set_aside_paise']))}</strong>{e(pace_note)}{f' · Avoided in Buy?: {e(format_inr(av_m))} (separate)' if av_m > 0 else ''}</div>
+      </div>"""
+
+    cur_style = str(snap["saving_style"])
+    suggested_cap = compute_suggested_cap_paise(
+        bills_paise=int(snap["committed_bills_paise"]),
+        estimated_discretionary_paise=int(snap["cycle_spent_paise"]),
+        buffer_pct=int(snap["cycle_cap_buffer_pct"]),
+    )
+    budget_style_html = f"""
+      <form action="/review/budget-style" method="post" class="group-card pad" style="margin-top:8px;">
+        <div class="field" style="margin-top:0;">
+          <label for="rv_style">Saving method</label>
+          <select id="rv_style" name="saving_style">
+            <option value="save_first"{" selected" if cur_style == "save_first" else ""}>Save first</option>
+            <option value="spend_cap"{" selected" if cur_style == "spend_cap" else ""}>Spending limit (incl. bills)</option>
+          </select>
+        </div>
+        <div class="grid-2 field">
+          <div>
+            <label for="rv_cap">Spending limit (₹, incl. bills)</label>
+            <input id="rv_cap" name="cycle_cap" type="text" inputmode="decimal" value="{e(paise_to_input(int(snap['cycle_cap_paise'])) if int(snap['cycle_cap_paise']) else '')}" placeholder="{e(paise_to_input(suggested_cap))}">
+          </div>
+          <div>
+            <label for="rv_buf">Extra cushion %</label>
+            <input id="rv_buf" name="cycle_cap_buffer_pct" type="number" min="0" max="50" value="{int(snap['cycle_cap_buffer_pct'])}">
+          </div>
+        </div>
+        <div class="grid-2 field">
+          <div>
+            <label for="rv_sft">Save each cycle (₹)</label>
+            <input id="rv_sft" name="save_first_target" type="text" inputmode="decimal" value="{e(paise_to_input(int(snap['save_first_target_paise'])) if int(snap['save_first_target_paise']) else '')}" placeholder="2000">
+          </div>
+          <div>
+            <label for="rv_sfp">Or % of income</label>
+            <input id="rv_sfp" name="save_first_pct" type="number" min="0" max="90" value="{int(snap['save_first_pct'])}">
+          </div>
+        </div>
+        <button type="submit" class="btn-secondary" style="margin-top:10px;min-height:44px;">Save method</button>
+      </form>"""
 
     goal_bar_html = (
         f"""<div class="cmp-row" style="margin-top:8px;">
@@ -203,7 +399,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
           <div class="micro">Estimated {e(format_inr(r['monthly_est_paise']))}/mo · Next around <span style="white-space:nowrap;">{e(friendly_date(str(r['next_due_iso'])))}</span></div>
         </div>"""
         for r in recurring
-    ) or '<div class="micro" style="padding:8px 0;">No recurring patterns detected yet. Requires two or more entries 5 to 36 days apart.</div>'
+    ) or '<div class="micro" style="padding:8px 0;">Shows after 2+ repeat spends.</div>'
 
     leak_lines_html = ""
     if worth_sum["not_worth_count"] > 0:
@@ -237,13 +433,13 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         avatar = upi_row_avatar(str(t["payee"]), str(t["category"]), kind=str(t["kind"]), direction=str(t["direction"]), account_label=acct_name)
         return f"""
         <div class="ledger-row">
-          <div class="ledger-left">
+          <a href="/transactions/{e(t['id'])}/edit" class="ledger-left ledger-edit-link" aria-label="Edit {e(t['payee'])}">
             {avatar}
             <div class="ledger-mid">
               <div class="ledger-title">{e(t['payee'])}</div>
               <div class="ledger-meta">{e(format_inr(int(t['amount_paise'])))}, {e(friendly_date(str(t['date_iso'])))}</div>
             </div>
-          </div>
+          </a>
           <div style="display:flex;gap:6px;flex-shrink:0;">
             <form class="inline" action="/transactions/{e(t['id'])}/worth" method="post">
               <input type="hidden" name="worth_it" value="yes">
@@ -265,13 +461,71 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         worth_parts.extend(_worth_row(t) for t in rated)
     worth_html = "".join(worth_parts) or '<div class="empty">No expenses to rate yet.</div>'
 
+    consistency = compute_rolling_consistency(
+        facts,
+        snapshots=snap_rows,
+        today_date_iso=today_iso(),
+        window_days=7,
+    )
+    one_off_note = (
+        f" · {consistency['one_offs_month_count']} one-off{'s' if consistency['one_offs_month_count'] != 1 else ''} ({format_inr(int(consistency['one_offs_month_paise']))}) this month"
+        if int(consistency["one_offs_month_count"]) > 0
+        else ""
+    )
+    consistency_card = f"""
+      <div class="group-card pad" style="margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span class="mono-label">Last 7 days</span>
+          <span class="pill ok">{e(consistency['label'])}</span>
+        </div>
+        <div class="micro" style="margin-top:4px;">One rough day never resets you to zero{e(one_off_note)}.</div>
+      </div>"""
+
     if active_promise:
-        p_progress = compute_promise_progress(str(active_promise["text"]), str(active_promise["week_start_iso"]), facts)
+        p_eval = evaluate_structured_promise(
+            dict(active_promise),
+            facts,
+            today_date_iso=today_iso(),
+            cycle_start_iso=str(snap["cycle_start_iso"]),
+            saved_period_paise=int(monthly_savings["total_saved_month_paise"]),
+            cap_active=bool(snap["cap_active"]),
+            is_good_cycle=snap["is_good_cycle"],
+            remaining_today_paise=int(snap["view"].remaining_today_paise),
+        )
+        p_progress = str(p_eval["summary"]) or compute_promise_progress(str(active_promise["text"]), str(active_promise["week_start_iso"]), facts)
+        checkin_btn = (
+            f'<form class="inline" action="/promises/{e(active_promise["id"])}/checkin" method="post" style="margin-top:8px;">'
+            f'<button type="submit" class="btn-chip primary">{"Done today ✓" if p_eval["done_today"] else "Mark done today"}</button></form>'
+            if p_eval["rule_type"] == "custom_habit"
+            else ""
+        )
+        taper_html = ""
+        if p_eval["taper_mode"] == "step_down":
+            taper_html = (
+                f'<form class="inline" action="/promises/{e(active_promise["id"])}/taper" method="post" style="margin-top:8px;">'
+                f'<input type="hidden" name="action" value="step_down">'
+                f'<button type="submit" class="btn-chip primary">Step down to {p_eval["next_period_target"]}</button></form>'
+            )
+        elif p_eval["taper_mode"] == "retry_first":
+            taper_html = (
+                f'<form class="inline" action="/promises/{e(active_promise["id"])}/taper" method="post" style="margin-top:8px;">'
+                f'<input type="hidden" name="action" value="retry">'
+                f'<button type="submit" class="btn-chip">Retry week at {p_eval["max_count"]}</button></form>'
+            )
+        elif p_eval["taper_mode"] == "allow_ease":
+            taper_html = (
+                f'<form class="inline" action="/promises/{e(active_promise["id"])}/taper" method="post" style="margin-top:8px;">'
+                f'<input type="hidden" name="action" value="ease">'
+                f'<button type="submit" class="btn-chip">Ease to {int(p_eval["max_count"]) + 1}</button></form>'
+            )
         promise_block = f"""
+        {consistency_card}
         <div class="twilight-card">
-          <div class="hero-label"><span>{e(ui['this_week_promise'])}</span></div>
-          <div style="font-family:var(--font-display);font-size:24px;font-weight:500;margin:2px 0 6px;line-height:1.22;color:var(--tx-inverse);">{e(active_promise['text'])}</div>
-          <div style="font-size:12.5px;color:var(--tx-inverse-2);">{e(p_progress)}</div>
+          <div class="hero-label" style="display:flex;justify-content:space-between;align-items:center;"><span>{e(ui['this_week_promise'])}</span><span class="pill">{e(str(p_eval['status']).replace('_', ' ').capitalize())}</span></div>
+          <div style="font-family:var(--font-display);font-size:22px;font-weight:500;margin:2px 0 6px;line-height:1.25;color:var(--tx);">{e(active_promise['text'])}</div>
+          <div style="font-size:12.5px;color:var(--tx-2);">{e(p_progress)}</div>
+          <div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar {'warn' if p_eval['status'] in {'near','crossed'} else 'pos'}" style="width:{min(100, int(p_eval['pct']))}%"></div></div>
+          {checkin_btn}{taper_html}
           <div class="outcome-bar">
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="kept">
@@ -288,10 +542,74 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
           </div>
         </div>"""
     else:
-        promise_block = """
-        <form action="/promises" method="post" class="group-card pad">
-          <label for="promise_text">Next week's promise (one realistic habit)</label>
-          <input id="promise_text" name="text" type="text" placeholder="Skip food orders after 10 PM" required>
+        mp = str(profile["main_problem"] or "").strip()
+        starter_map = {
+            "Small daily spends": ("Keep Food under ₹500 this week", "category_cap", "Food", "500", "", ""),
+            "Running short early": ("Stay inside my cycle budget", "budget_adherence", "", "", "", ""),
+            "Impulse buys": ("Max 4 late-night orders this week (next: 2)", "count_cap", "late_night", "", "4", "2"),
+            "Missing cash and UPI": ("Log every cash spend before sleeping", "custom_habit", "", "", "", ""),
+        }
+        st_txt, st_rt, st_cat, st_lim, st_max, st_nxt = starter_map.get(
+            mp, ("Skip food orders after 10 PM", "count_cap", "late_night", "", "2", "1")
+        )
+        promise_block = f"""
+        {consistency_card}
+        <div class="group-card pad" style="margin-bottom:10px;">
+          <div class="mono-label" style="margin-bottom:4px;">Suggested from your focus ({e(mp or 'Saving')})</div>
+          <div style="font-size:14px;font-weight:600;margin-bottom:8px;">“{e(st_txt)}”</div>
+          <form action="/promises" method="post">
+            <input type="hidden" name="text" value="{e(st_txt)}">
+            <input type="hidden" name="rule_type" value="{e(st_rt)}">
+            <input type="hidden" name="category" value="{e(st_cat)}">
+            <input type="hidden" name="limit" value="{e(st_lim)}">
+            <input type="hidden" name="max_count" value="{e(st_max)}">
+            <input type="hidden" name="next_period_target" value="{e(st_nxt)}">
+            <button type="submit" class="btn-chip primary">Use this promise</button>
+          </form>
+        </div>
+        <form action="/promises" method="post" class="group-card pad" id="promiseForm">
+          <div class="field" style="margin-top:0;">
+            <label for="promise_type">Promise type</label>
+            <select id="promise_type" name="rule_type">
+              <option value="custom_habit">Daily habit (1-tap check-in)</option>
+              <option value="category_cap">Category limit (₹)</option>
+              <option value="count_cap">Limit times (e.g., 4 → 2)</option>
+              <option value="budget_adherence">Stay under budget</option>
+              <option value="savings_target">Savings target (₹)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="promise_text">Promise</label>
+            <input id="promise_text" name="text" type="text" placeholder="Max 4 late-night orders this week" required>
+          </div>
+          <div class="grid-2 field" id="pCatRow" hidden>
+            <div>
+              <label for="p_cat">Category / tag</label>
+              <input id="p_cat" name="category" type="text" placeholder="Food, late_night">
+            </div>
+            <div>
+              <label for="p_period">Period</label>
+              <select id="p_period" name="period">
+                <option value="week">Week</option>
+                <option value="cycle">Cycle</option>
+                <option value="month">Month</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" id="pLimitRow" hidden>
+            <label for="p_limit">₹ amount</label>
+            <input id="p_limit" name="limit" type="text" inputmode="decimal" placeholder="1000">
+          </div>
+          <div class="grid-2 field" id="pCountRow" hidden>
+            <div>
+              <label for="p_max">Max times</label>
+              <input id="p_max" name="max_count" type="number" min="0" max="100" placeholder="4">
+            </div>
+            <div>
+              <label for="p_next">Next week (optional)</label>
+              <input id="p_next" name="next_period_target" type="number" min="0" max="100" placeholder="2">
+            </div>
+          </div>
           <button type="submit" class="btn-primary" style="margin-top:12px;">Set promise</button>
         </form>"""
 
@@ -303,24 +621,40 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             f'<span class="micro" style="flex-shrink:0;">{e(str(p["outcome"]).capitalize())}</span></div>'
             for p in past_promises
         )
-        past_html = f'<div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">History</h2></div></div><div class="group-card">{rows}</div>'
+        past_html = f'<div class="section-head"><h2 class="section-title">History</h2></div><div class="group-card">{rows}</div>'
 
-    review_js = """
+    review_js = f"""
     <script>
-    (function() {
+    (function() {{
+      const pType = document.getElementById('promise_type');
+      const pCatRow = document.getElementById('pCatRow');
+      const pLimitRow = document.getElementById('pLimitRow');
+      const pCountRow = document.getElementById('pCountRow');
+      function syncPromiseFields() {{
+        if (!pType) return;
+        const v = pType.value;
+        if (pCatRow) pCatRow.hidden = !(v === 'category_cap' || v === 'count_cap');
+        if (pLimitRow) pLimitRow.hidden = !(v === 'category_cap' || v === 'savings_target');
+        if (pCountRow) pCountRow.hidden = (v !== 'count_cap');
+      }}
+      if (pType) {{ pType.addEventListener('change', syncPromiseFields); syncPromiseFields(); }}
+
+      const unassignedP = {unassigned_delta};
       const inputs = document.querySelectorAll('.bal-live');
       const sumEl = document.getElementById('poolSumVal');
-      function updateSum() {
-        let total = 0;
-        inputs.forEach(i => {
-          const n = parseFloat((i.value || '0').replace(/,/g, ''));
-          if (!isNaN(n) && n > 0) total += Math.round(n * 100);
-        });
-        const r = Math.floor(total / 100), rem = total % 100;
-        if (sumEl) sumEl.textContent = '₹' + r.toLocaleString('en-IN') + (rem ? '.' + String(rem).padStart(2, '0') : '');
-      }
+      function updateSum() {{
+        let total = unassignedP;
+        inputs.forEach(i => {{
+          const n = parseFloat((i.value || '0').replace(/,/g, '').replace('−', '-'));
+          if (!isNaN(n)) total += Math.round(n * 100);
+        }});
+        const sign = total < 0 ? '−' : '';
+        const absT = Math.abs(total);
+        const r = Math.floor(absT / 100), rem = absT % 100;
+        if (sumEl) sumEl.textContent = sign + '₹' + r.toLocaleString('en-IN') + (rem ? '.' + String(rem).padStart(2, '0') : '');
+      }}
       inputs.forEach(i => i.addEventListener('input', updateSum));
-    })();
+    }})();
     </script>"""
 
     body = f"""
@@ -331,11 +665,11 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     {notice}
 
     <div class="twilight-card compact" style="display:flex;align-items:center;gap:14px;">
-      {render_mini_ring(accounted['percent'], size=44, on_dark=True)}
+      {render_mini_ring(accounted['percent'], size=44, on_dark=False)}
       <div style="min-width:0;flex:1;">
-        <div class="mono-label" style="color:var(--tx-inverse-3);margin-bottom:2px;">Ledger reconciliation</div>
-        <div style="font-family:var(--font-display);font-size:20px;font-weight:500;line-height:1.15;color:var(--tx-inverse);">{e(acct_title)}</div>
-        <div style="font-size:12px;color:var(--tx-inverse-2);margin-top:2px;">{e(acct_sub)}</div>
+        <div class="mono-label" style="color:var(--indigo-800);margin-bottom:2px;">Balance check</div>
+        <div style="font-family:var(--font-display);font-size:20px;font-weight:500;line-height:1.15;color:var(--tx);">{e(acct_title)}</div>
+        <div style="font-size:12px;color:var(--tx-2);margin-top:2px;">{e(acct_sub)}</div>
       </div>
     </div>
 
@@ -365,57 +699,64 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
 
     <div id="pane-bills" class="{_pane('bills')}">
-      <div class="goal-anchor" style="margin-top:0;flex-direction:column;align-items:stretch;gap:8px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="sparkle-ico">{SPARKLE_SVG}</span><strong>{e(goal_summary)}</strong></span>
-          <span class="pill" style="flex-shrink:0;">{e(mode_info['label'])}</span>
-        </div>
-        <div class="micro">{e(mode_info['note'])}</div>
-      </div>
-      <div class="group-card pad">
-        {goal_bar_html}
-        <form action="/review/goal" method="post" style="margin-top:{'12px' if goal_bar_html else '0'};">
-          <div class="grid-2">
-            <div>
-              <label for="goal_label">Set aside label</label>
-              <input id="goal_label" name="set_aside_label" type="text" value="{e(target_label)}" placeholder="2-month cushion">
-            </div>
-            <div>
-              <label for="goal_target">Target (₹)</label>
-              <input id="goal_target" name="set_aside_target" type="text" inputmode="decimal" value="{e(paise_to_input(target_paise) if target_paise else '')}" placeholder="20000">
-            </div>
-          </div>
-          <div class="grid-2" style="margin-top:8px;">
-            <div>
-              <label for="goal_date">Target date</label>
-              <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
-            </div>
-            <div style="display:flex;align-items:flex-end;">
-              <button type="submit" class="btn-secondary" style="min-height:44px;width:100%;">Save target</button>
-            </div>
-          </div>
-        </form>
-      </div>
+      {goal_saved_html}
+      {goals_manager_html}
 
-      <div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">Goal sweeps</h2></div></div>
-      <div class="group-card">{sweeps_html}</div>
-
-      <div class="section-head"><div class="section-title-wrap"><span class="section-index">02</span><h2 class="section-title">{e(ui['bills_reserved'])}</h2></div><span class="pill pink">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
+      <div class="section-head"><h2 class="section-title">{e(ui['bills_reserved'])}</h2><span class="pill pink">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
       <div class="group-card">{bills_html}</div>
       <form action="/review/bills" method="post" class="group-card pad" style="margin-top:10px;">
         <div class="grid-2">
-          <input name="name" type="text" placeholder="Rent, Wi-Fi, or mess" required>
-          <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" required>
+          <input name="name" type="text" placeholder="Rent, Wi-Fi, or mess" aria-label="Bill name" autocomplete="off" required>
+          <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" aria-label="Bill amount" autocomplete="off" required>
         </div>
         <div class="grid-2" style="margin-top:8px;">
-          <input name="due_date_iso" type="date" value="{e(default_bill_due)}" required>
+          <input name="due_date_iso" type="date" value="{e(default_bill_due)}" aria-label="Bill due date" required>
           <button type="submit" class="btn-primary" style="min-height:44px;">Add bill</button>
         </div>
       </form>
+
+      <details class="opt-extras" style="margin-top:14px;">
+        <summary><span>Overall savings target · {e(mode_info['label'])}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        <div class="micro" style="margin-top:8px;">{e(goal_summary)} — {e(mode_info['note'])}</div>
+        <div class="group-card pad" style="margin-top:8px;">
+          {goal_bar_html}
+          <form action="/review/goal" method="post" style="margin-top:{'12px' if goal_bar_html else '0'};">
+            <div class="grid-2">
+              <div>
+                <label for="goal_label">Target name</label>
+                <input id="goal_label" name="set_aside_label" type="text" value="{e(target_label)}" placeholder="2-month cushion">
+              </div>
+              <div>
+                <label for="goal_target">Target (₹)</label>
+                <input id="goal_target" name="set_aside_target" type="text" inputmode="decimal" value="{e(paise_to_input(target_paise) if target_paise else '')}" placeholder="20000">
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:8px;">
+              <div>
+                <label for="goal_date">Target date</label>
+                <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
+              </div>
+              <div style="display:flex;align-items:flex-end;">
+                <button type="submit" class="btn-secondary" style="min-height:44px;width:100%;">Save target</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </details>
+
+      <details class="opt-extras" style="margin-top:10px;">
+        <summary><span>Saving method &amp; limits</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        {budget_style_html}
+      </details>
+
+      <details class="opt-extras" style="margin-top:10px;">
+        <summary><span>Past leftover sweeps ({len(sweeps)})</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        <div class="group-card" style="margin-top:8px;">{sweeps_html}</div>
+      </details>
     </div>
 
     <div id="pane-insights" class="{_pane('insights')}">
-      <div class="section-head" style="margin-top:0;"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">{e(ui['pacing_title'])}</h2></div><span class="pill ok">{e(pacing['status'])}</span></div>
+      <div class="section-head" style="margin-top:0;"><h2 class="section-title">{e(ui['pacing_title'])}</h2><span class="pill ok">{e(pacing['status'])}</span></div>
       <div class="pacing-card">
         {render_pacing_svg(pacing)}
         <div class="pacing-legend">
@@ -426,10 +767,10 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         </div>
       </div>
 
-      <div class="section-head"><div class="section-title-wrap"><span class="section-index">02</span><h2 class="section-title">By category</h2></div></div>
+      <div class="section-head"><h2 class="section-title">By category</h2></div>
       <div class="group-card pad">{cat_bars}</div>
 
-      <div class="section-head"><div class="section-title-wrap"><span class="section-index">03</span><h2 class="section-title">{e(ui['recurring_title'])}</h2></div></div>
+      <div class="section-head"><h2 class="section-title">{e(ui['recurring_title'])}</h2></div>
       <div class="group-card">{rec_html}</div>
     </div>
 
@@ -473,7 +814,7 @@ async def save_review_balances(request: Request) -> RedirectResponse:
             if not key.startswith("bal_"):
                 continue
             acc_id = key[4:]
-            paise = parse_inr_to_paise(str(val))
+            paise = parse_inr_to_paise(str(val), allow_negative=True)
             if paise is None:
                 continue
             submitted.append((acc_id, paise))
@@ -514,6 +855,7 @@ async def save_review_balances(request: Request) -> RedirectResponse:
                 """,
                 (check_ts, gap_paise, tracked_delta, actual_delta, profile["id"]),
             )
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/review?tab=balances&msg=Balances+saved", status_code=303)
 
@@ -534,8 +876,48 @@ async def add_bill(request: Request, name: str = Form(...), amount: str = Form(.
             """,
             ("bill-" + uuid.uuid4().hex[:8], profile["id"], name.strip()[:80], amt_paise, due_date_iso, _now_iso()),
         )
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/review?tab=bills&msg=Bill+added", status_code=303)
+
+
+@router.post("/review/bills/{bill_id}/pay")
+async def pay_bill(request: Request, bill_id: str) -> RedirectResponse:
+    """Pay a reserved bill atomically: marks paid and logs bill_payment (lowers balance, never hits spent_today)."""
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        bill = conn.execute(
+            "SELECT * FROM recurring_bills WHERE id = ? AND profile_id = ?",
+            (bill_id, profile["id"]),
+        ).fetchone()
+        if bill is None:
+            raise HTTPException(status_code=404, detail="Bill not found")
+        cur = conn.execute(
+            "UPDATE recurring_bills SET is_paid = 1 WHERE id = ? AND profile_id = ? AND is_paid = 0",
+            (bill_id, profile["id"]),
+        )
+        if cur.rowcount == 0:
+            return RedirectResponse(url="/review?tab=bills&msg=Bill+already+paid", status_code=303)
+        res = record_transaction(
+            conn,
+            profile,
+            date_iso=today_iso(),
+            amount_paise=int(bill["amount_paise"]),
+            direction="debit",
+            payee=str(bill["name"]),
+            category="Bills",
+            account_id=None,
+            source="bill",
+            explicit_kind="bill_payment",
+        )
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(
+        url=f"/?msg=saved&undo_tx={res['tx_id']}&logged_amt={format_inr(int(bill['amount_paise']))}",
+        status_code=303,
+    )
 
 
 @router.post("/review/bills/{bill_id}/toggle")
@@ -550,6 +932,7 @@ async def toggle_bill(request: Request, bill_id: str) -> RedirectResponse:
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Bill not found")
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/review?tab=bills", status_code=303)
 
@@ -563,6 +946,7 @@ async def delete_bill(request: Request, bill_id: str) -> RedirectResponse:
         cur = conn.execute("DELETE FROM recurring_bills WHERE id = ? AND profile_id = ?", (bill_id, profile["id"]))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Bill not found")
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/review?tab=bills&msg=Bill+removed", status_code=303)
 
@@ -593,6 +977,186 @@ async def save_goal(
     return RedirectResponse(url="/review?tab=bills&msg=Goal+updated", status_code=303)
 
 
+@router.post("/review/budget-style")
+async def save_budget_style(
+    request: Request,
+    saving_style: str = Form(default="save_first"),
+    cycle_cap: str = Form(default="0"),
+    cycle_cap_buffer_pct: int = Form(default=10),
+    save_first_target: str = Form(default="0"),
+    save_first_pct: int = Form(default=0),
+) -> RedirectResponse:
+    style = normalize_saving_style(saving_style)
+    cap_paise = parse_inr_to_paise(cycle_cap) or 0
+    buf_pct = max(0, min(50, int(cycle_cap_buffer_pct or 10)))
+    sf_target = parse_inr_to_paise(save_first_target) or 0
+    sf_pct = max(0, min(90, int(save_first_pct or 0)))
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        conn.execute(
+            """
+            UPDATE profiles
+            SET saving_style = ?,
+                cycle_cap_paise = ?,
+                cycle_cap_buffer_pct = ?,
+                save_first_target_paise = ?,
+                save_first_pct = ?
+            WHERE id = ?
+            """,
+            (style, cap_paise, buf_pct, sf_target, sf_pct, profile["id"]),
+        )
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/review?tab=bills&msg=Saving+method+updated", status_code=303)
+
+
+@router.post("/review/goals")
+async def add_goal_route(
+    request: Request,
+    name: str = Form(...),
+    target: str = Form(...),
+    kind: str = Form(default="save_goal"),
+    priority: str = Form(default="want"),
+    target_date_iso: str = Form(default=""),
+) -> RedirectResponse:
+    t_paise = parse_inr_to_paise(target)
+    if not t_paise or t_paise <= 0:
+        return RedirectResponse(url="/review?tab=bills&msg=Enter+a+valid+goal+amount", status_code=303)
+    k_val = kind if kind in {"save_goal", "planned_buy"} else "save_goal"
+    p_val = priority if priority in {"must", "want", "someday"} else "want"
+    dt_val = target_date_iso.strip() or None
+    if dt_val:
+        try:
+            date.fromisoformat(dt_val)
+        except ValueError:
+            dt_val = None
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        conn.execute(
+            """
+            INSERT INTO goals(id, profile_id, name, kind, priority, target_paise, saved_paise, target_date_iso, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'active', ?)
+            """,
+            ("g-" + uuid.uuid4().hex[:8], profile["id"], name.strip()[:80], k_val, p_val, t_paise, dt_val, _now_iso()),
+        )
+        conn.commit()
+    return RedirectResponse(url="/review?tab=bills&msg=Goal+added", status_code=303)
+
+
+@router.post("/review/goals/{goal_id}/fund")
+async def fund_goal_route(request: Request, goal_id: str, amount_paise: int = Form(...)) -> RedirectResponse:
+    req = max(0, int(amount_paise or 0))
+    if req <= 0:
+        return RedirectResponse(url="/review?tab=bills&msg=Nothing+to+allocate", status_code=303)
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        snap = get_or_lock_today_snapshot(conn, profile)
+        unalloc = int(snap["goals_plan"]["unallocated_set_aside_paise"])
+        goal = conn.execute("SELECT * FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile["id"])).fetchone()
+        if goal is None:
+            raise HTTPException(status_code=404, detail="Goal not found")
+        rem = max(0, int(goal["target_paise"]) - int(goal["saved_paise"]))
+        add = min(req, unalloc, rem)
+        if add <= 0:
+            return RedirectResponse(url="/review?tab=bills&msg=No+unallocated+Set+aside+available", status_code=303)
+        new_saved = int(goal["saved_paise"]) + add
+        new_status = "funded" if new_saved >= int(goal["target_paise"]) else str(goal["status"])
+        conn.execute(
+            "UPDATE goals SET saved_paise = ?, status = ? WHERE id = ? AND profile_id = ?",
+            (new_saved, new_status, goal_id, profile["id"]),
+        )
+        conn.commit()
+    return RedirectResponse(url=f"/review?tab=bills&msg=Allocated+{format_inr(add)}", status_code=303)
+
+
+@router.post("/review/goals/{goal_id}/buy")
+async def mark_goal_bought_route(request: Request, goal_id: str) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        goal = conn.execute("SELECT * FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile["id"])).fetchone()
+        if goal is None:
+            raise HTTPException(status_code=404, detail="Goal not found")
+        saved = int(goal["saved_paise"])
+        target = int(goal["target_paise"])
+        # Release the goal's funded portion from Set aside and log the real purchase once.
+        conn.execute(
+            "UPDATE profiles SET set_aside_paise = MAX(0, set_aside_paise - ?) WHERE id = ?",
+            (saved, profile["id"]),
+        )
+        conn.execute(
+            "UPDATE goals SET status = 'bought', saved_paise = 0 WHERE id = ? AND profile_id = ?",
+            (goal_id, profile["id"]),
+        )
+        record_transaction(
+            conn,
+            profile,
+            date_iso=today_iso(),
+            amount_paise=target,
+            direction="debit",
+            payee=str(goal["name"]),
+            category="Shopping",
+            source="goal_buy",
+            explicit_kind="expense",
+        )
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/review?tab=bills&msg=Marked+bought+and+logged", status_code=303)
+
+
+@router.post("/review/goals/{goal_id}/status")
+async def update_goal_status_route(request: Request, goal_id: str, action: str = Form(...)) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        goal = conn.execute("SELECT * FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile["id"])).fetchone()
+        if goal is None:
+            raise HTTPException(status_code=404, detail="Goal not found")
+        if action == "pause":
+            conn.execute("UPDATE goals SET status = 'paused' WHERE id = ? AND profile_id = ?", (goal_id, profile["id"]))
+        elif action == "resume":
+            new_st = "funded" if int(goal["saved_paise"]) >= int(goal["target_paise"]) else "active"
+            conn.execute("UPDATE goals SET status = ? WHERE id = ? AND profile_id = ?", (new_st, goal_id, profile["id"]))
+        elif action == "skip":
+            # Return funded money to unallocated Set aside (saved_paise -> 0, profile.set_aside_paise unchanged).
+            conn.execute("UPDATE goals SET status = 'skipped', saved_paise = 0 WHERE id = ? AND profile_id = ?", (goal_id, profile["id"]))
+        else:
+            raise HTTPException(status_code=400, detail="Invalid goal action")
+        conn.commit()
+    return RedirectResponse(url="/review?tab=bills&msg=Goal+updated", status_code=303)
+
+
+@router.post("/review/set-aside/unlock")
+async def unlock_set_aside_route(request: Request, amount: str = Form(...)) -> RedirectResponse:
+    amt = parse_inr_to_paise(amount)
+    if not amt or amt <= 0:
+        return RedirectResponse(url="/review?tab=bills&msg=Enter+a+valid+amount+to+unlock", status_code=303)
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        snap = get_or_lock_today_snapshot(conn, profile)
+        unalloc = int(snap["goals_plan"]["unallocated_set_aside_paise"])
+        take = min(amt, unalloc)
+        if take <= 0:
+            return RedirectResponse(url="/review?tab=bills&msg=No+unallocated+Set+aside+to+unlock", status_code=303)
+        conn.execute(
+            "UPDATE profiles SET set_aside_paise = MAX(0, set_aside_paise - ?) WHERE id = ?",
+            (take, profile["id"]),
+        )
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url=f"/review?tab=bills&msg=Unlocked+{format_inr(take)}", status_code=303)
+
+
 @router.post("/transactions/{tx_id}/worth")
 async def tag_worth_it(request: Request, tx_id: str, worth_it: str = Form(...)) -> RedirectResponse:
     if worth_it not in {"yes", "no"}:
@@ -612,20 +1176,110 @@ async def tag_worth_it(request: Request, tx_id: str, worth_it: str = Form(...)) 
 
 
 @router.post("/promises")
-async def create_promise(request: Request, text: str = Form(...)) -> RedirectResponse:
+async def create_promise(
+    request: Request,
+    text: str = Form(...),
+    rule_type: str = Form(default="custom_habit"),
+    category: str = Form(default=""),
+    limit: str = Form(default=""),
+    max_count: str = Form(default=""),
+    next_period_target: str = Form(default=""),
+    period: str = Form(default="week"),
+) -> RedirectResponse:
+    valid_rt = {"category_cap", "count_cap", "budget_adherence", "savings_target", "custom_habit"}
+    rt = rule_type if rule_type in valid_rt else "custom_habit"
+    per = period if period in {"week", "cycle", "month"} else "week"
+    lim_paise = parse_inr_to_paise(limit) if limit.strip() else None
+    max_c = int(max_count) if max_count.strip().isdigit() else None
+    nxt_t = int(next_period_target) if next_period_target.strip().isdigit() else None
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         conn.execute(
             """
-            INSERT INTO promises(id, profile_id, week_start_iso, text, outcome, created_at)
-            VALUES (?, ?, ?, ?, 'active', ?)
+            INSERT INTO promises(id, profile_id, week_start_iso, text, outcome, created_at,
+                                 rule_type, category, limit_paise, max_count, next_period_target, period, retry_count, check_ins_json)
+            VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, 0, '[]')
             """,
-            ("p-" + uuid.uuid4().hex[:8], profile["id"], get_week_start_iso(), text.strip()[:160], _now_iso()),
+            (
+                "p-" + uuid.uuid4().hex[:8],
+                profile["id"],
+                get_week_start_iso(),
+                text.strip()[:160],
+                _now_iso(),
+                rt,
+                category.strip()[:40] or None,
+                lim_paise,
+                max_c,
+                nxt_t,
+                per,
+            ),
         )
         conn.commit()
     return RedirectResponse(url="/review?tab=promise&msg=Promise+saved", status_code=303)
+
+
+@router.post("/promises/{promise_id}/checkin")
+async def checkin_promise(request: Request, promise_id: str) -> RedirectResponse:
+    today = today_iso()
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        row = conn.execute(
+            "SELECT id, check_ins_json FROM promises WHERE id = ? AND profile_id = ?",
+            (promise_id, profile["id"]),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Promise not found")
+        try:
+            items = list(json.loads(str(row["check_ins_json"] or "[]")))
+        except ValueError:
+            items = []
+        if today not in items:
+            items.append(today)
+        conn.execute(
+            "UPDATE promises SET check_ins_json = ? WHERE id = ? AND profile_id = ?",
+            (json.dumps(items), promise_id, profile["id"]),
+        )
+        conn.commit()
+    return RedirectResponse(url="/review?tab=promise&msg=Checked+in+for+today", status_code=303)
+
+
+@router.post("/promises/{promise_id}/taper")
+async def taper_promise(request: Request, promise_id: str, action: str = Form(...)) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        row = conn.execute(
+            "SELECT * FROM promises WHERE id = ? AND profile_id = ?",
+            (promise_id, profile["id"]),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Promise not found")
+        cur_max = int(row["max_count"] or 0)
+        nxt = row["next_period_target"]
+        if action == "step_down" and nxt is not None:
+            new_max = max(0, int(nxt))
+            new_nxt = max(0, new_max - 1) if new_max > 1 else None
+            conn.execute(
+                "UPDATE promises SET max_count = ?, next_period_target = ?, week_start_iso = ?, retry_count = 0 WHERE id = ?",
+                (new_max, new_nxt, get_week_start_iso(), promise_id),
+            )
+        elif action == "retry":
+            conn.execute(
+                "UPDATE promises SET week_start_iso = ?, retry_count = retry_count + 1 WHERE id = ?",
+                (get_week_start_iso(), promise_id),
+            )
+        elif action == "ease":
+            conn.execute(
+                "UPDATE promises SET max_count = ?, week_start_iso = ?, retry_count = 0 WHERE id = ?",
+                (cur_max + 1, get_week_start_iso(), promise_id),
+            )
+        conn.commit()
+    return RedirectResponse(url="/review?tab=promise&msg=Promise+updated", status_code=303)
 
 
 @router.post("/promises/from-leak")

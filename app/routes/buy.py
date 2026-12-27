@@ -53,6 +53,14 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     safe_split = max(2, min(30, split_days))
 
     purchase_paise = parse_inr_to_paise(amount) if amount else None
+    gp = snap["goal_pacing"]
+    goal_impact_html = ""
+    if purchase_paise and purchase_paise > 0 and gp["has_goal"] and int(gp["remaining_paise"]) > 0:
+        pct_of_rem = min(100, round((purchase_paise * 100) / int(gp["remaining_paise"])))
+        goal_impact_html = (
+            f'<div class="micro" style="margin-top:8px;">Skipping keeps {e(format_inr(purchase_paise))} '
+            f'— {pct_of_rem}% of your remaining {e(format_inr(int(gp["remaining_paise"])))} goal.</div>'
+        )
     if purchase_paise and purchase_paise > 0:
         calc = format_before_you_buy(
             purchase_paise=purchase_paise,
@@ -66,35 +74,23 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
             committed_bills_paise=snap["committed_bills_paise"],
             split_days=safe_split,
         )
-        now_p = int(calc["per_day_now_paise"])
-        split_p = int(calc["per_day_split_paise"])
-        after_p = int(calc["per_day_after_paise"])
-        max_p = max(now_p, split_p, after_p, 1)
-        now_w = round((now_p * 100) / max_p)
-        split_w = round((split_p * 100) / max_p)
-        after_w = round((after_p * 100) / max_p)
         sentence = str(calc["plain_sentence"])
-        now_lbl = f"{format_inr(now_p)}/d"
-        split_lbl = f"{format_inr(split_p)}/d"
-        after_lbl = f"{format_inr(after_p)}/d"
-
         today_after = int(calc["today_after_paise"])
         today_after_lbl = f"{format_inr(abs(today_after))} over" if today_after < 0 else f"{format_inr(today_after)} left"
         today_cell_cls = "impact-cell is-warn" if today_after < 0 else "impact-cell"
         buy_btn_cls = "btn-secondary" if today_after < 0 else "btn-primary"
         tmrw_after_lbl = format_inr(int(calc["tomorrow_after_paise"]))
         tenths = calc["allowance_days_equiv_tenths"]
-        days_eq_lbl = f"{tenths // 10}.{tenths % 10}d of pace" if isinstance(tenths, int) else "—"
+        days_eq_lbl = f"{tenths // 10}.{tenths % 10}d" if isinstance(tenths, int) else "—"
         warn_parts: list[str] = []
         if calc["dips_into_bills"]:
-            warn_parts.append("Exceeds spendable pool, Set aside, and touches reserved bills.")
+            warn_parts.append("Uses more than you have — dips into bills and savings.")
         elif calc["dips_into_set_aside"]:
-            warn_parts.append("Exceeds spendable pool and dips into your Set aside amount.")
+            warn_parts.append("Uses more than you have — dips into Set aside.")
         warn_html = f'<div class="warn-callout" id="buyWarn">{e(" ".join(warn_parts))}</div>' if warn_parts else '<div class="warn-callout" id="buyWarn" style="display:none;"></div>'
         hidden_style = ""
     else:
-        sentence, now_lbl, split_lbl, after_lbl = "", "—", "—", "—"
-        now_w, split_w, after_w = 0, 0, 0
+        sentence = ""
         today_after_lbl, tmrw_after_lbl, days_eq_lbl = "—", "—", "—"
         today_cell_cls, buy_btn_cls = "impact-cell", "btn-secondary"
         warn_html = '<div class="warn-callout" id="buyWarn" style="display:none;"></div>'
@@ -104,8 +100,6 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     <script>
     (function() {{
       const daysNow = {days_now};
-      const cycleDays = {cycle_days};
-      const splitDays = {safe_split};
       const remTodayP = {view.remaining_today_paise};
       const openAllowP = {view.opening_allowed_paise};
       const poolEndP = {view.pool_paise};
@@ -119,12 +113,6 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
       const tAfter = document.getElementById('buyTodayAfter');
       const tmAfter = document.getElementById('buyTmrwAfter');
       const dEq = document.getElementById('buyDaysEq');
-      const nv = document.getElementById('buyNowVal');
-      const sv = document.getElementById('buySplitVal');
-      const av = document.getElementById('buyAfterVal');
-      const nb = document.getElementById('buyNowBar');
-      const sb = document.getElementById('buySplitBar');
-      const ab = document.getElementById('buyAfterBar');
       const itemInp = document.getElementById('buyItem');
       const actBuy = document.getElementById('actBuyLink');
       const waitAmt = document.getElementById('waitAmt');
@@ -155,9 +143,6 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
         if (!num || num <= 0) {{ box.style.display = 'none'; return; }}
         const paise = Math.round(num * 100);
         const nowR = Math.floor((paise + Math.floor((daysNow * 100) / 2)) / (daysNow * 100));
-        const splR = Math.floor((paise + Math.floor((splitDays * 100) / 2)) / (splitDays * 100));
-        const aftR = Math.floor((paise + Math.floor((cycleDays * 100) / 2)) / (cycleDays * 100));
-        const maxR = Math.max(nowR, splR, aftR, 1);
         const dWord = daysNow === 1 ? 'day' : 'days';
         const todayAfter = remTodayP - paise;
         tAfter.textContent = todayAfter < 0 ? (fmt(todayAfter / 100) + ' over') : (fmt(todayAfter / 100) + ' left');
@@ -178,31 +163,25 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
           const dUnit = dStr === '1' ? 'day' : 'days';
           const newDailyP = Math.max(0, openAllowP - (nowR * 100));
           sent.textContent = 'This is ' + dStr + ' ' + dUnit + ' of spending money. Buy it and ' + fmt(openAllowP / 100) + ' a day becomes ' + fmt(newDailyP / 100) + '.';
-          dEq.textContent = Math.floor(tenths / 10) + '.' + (tenths % 10) + 'd of pace';
+          dEq.textContent = Math.floor(tenths / 10) + '.' + (tenths % 10) + 'd';
         }} else {{
-          sent.textContent = fmt(num) + ' now costs ' + fmt(nowR) + ' a day for ' + daysNow + ' ' + dWord + '; after payday, about ' + fmt(aftR) + ' a day over ' + cycleDays + '.';
+          sent.textContent = fmt(num) + ' lowers your daily amount by ' + fmt(nowR) + ' for the next ' + daysNow + ' ' + dWord + '.';
         }}
 
         if (poolAfter < 0) {{
           const shortP = Math.abs(poolAfter);
           if (billsP > 0 && shortP > setAsideP) {{
-            warn.textContent = 'Exceeds spendable pool, Set aside, and touches reserved bills.';
+            warn.textContent = 'Uses more than you have — dips into bills and savings.';
           }} else if (setAsideP > 0) {{
-            warn.textContent = 'Exceeds spendable pool and dips into your Set aside amount.';
+            warn.textContent = 'Uses more than you have — dips into Set aside.';
           }} else {{
-            warn.textContent = 'Exceeds your remaining spendable pool before next inflow.';
+            warn.textContent = 'Uses more than you have before your next income.';
           }}
           warn.style.display = 'block';
         }} else {{
           warn.style.display = 'none';
         }}
 
-        nv.textContent = fmt(nowR) + '/d';
-        sv.textContent = fmt(splR) + '/d';
-        av.textContent = fmt(aftR) + '/d';
-        nb.style.width = Math.round((nowR * 100) / maxR) + '%';
-        sb.style.width = Math.round((splR * 100) / maxR) + '%';
-        ab.style.width = Math.round((aftR * 100) / maxR) + '%';
         box.style.display = 'block';
       }}
       inp.addEventListener('input', renderLive);
@@ -252,7 +231,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     {notice_html}
     <div class="page-head">
       <h1>{e(ui['buy_title'])}</h1>
-      <span class="pill">{e(format_inr(view.opening_allowed_paise))}/day fixed</span>
+      <span class="pill">{e(format_inr(view.opening_allowed_paise))}/day</span>
     </div>
     <div class="guide-line">{e(ui['buy_guide'])}</div>
 
@@ -275,6 +254,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     <div id="buyLive" class="cmp-block" style="{hidden_style}">
       {warn_html}
       <div id="buySentence" style="font-family:var(--font-display);font-size:17px;font-weight:500;line-height:1.38;margin-bottom:8px;color:var(--tx);">{e(sentence)}</div>
+      {goal_impact_html}
       <div class="impact-grid">
         <div class="{today_cell_cls}" id="buyTodayCell">
           <div class="mono-label">Safe today after buy</div>
@@ -285,26 +265,13 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
           <strong id="buyTmrwAfter">{e(tmrw_after_lbl)}</strong>
         </div>
         <div class="impact-cell">
-          <div class="mono-label">Current tomorrow est.</div>
+          <div class="mono-label">Tomorrow now</div>
           <strong>{e(format_inr(view.tomorrow_preview_paise))}</strong>
         </div>
         <div class="impact-cell">
-          <div class="mono-label">Share of daily pace</div>
+          <div class="mono-label">Days of budget</div>
           <strong id="buyDaysEq">{e(days_eq_lbl)}</strong>
         </div>
-      </div>
-
-      <div class="cmp-row">
-        <div class="cmp-top"><span class="sub">Buy now ({days_now} days)</span><strong id="buyNowVal">{e(now_lbl)}</strong></div>
-        <div class="cmp-track"><div class="cmp-bar" id="buyNowBar" style="width:{now_w}%"></div></div>
-      </div>
-      <div class="cmp-row">
-        <div class="cmp-top"><span class="sub">Spread over {safe_split}d</span><strong id="buySplitVal">{e(split_lbl)}</strong></div>
-        <div class="cmp-track"><div class="cmp-bar warn" id="buySplitBar" style="width:{split_w}%"></div></div>
-      </div>
-      <div class="cmp-row">
-        <div class="cmp-top"><span class="sub">After inflow ({cycle_days} days)</span><strong id="buyAfterVal">{e(after_lbl)}</strong></div>
-        <div class="cmp-track"><div class="cmp-bar pos" id="buyAfterBar" style="width:{after_w}%"></div></div>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:16px;">
@@ -322,34 +289,6 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
       </div>
     </div>
 
-    <div class="section-head">
-      <div class="section-title-wrap">
-        <span class="section-index">01</span>
-        <h2 class="section-title">Current baseline</h2>
-      </div>
-      <span class="sparkle-ico warm">{SPARKLE_SVG}</span>
-    </div>
-    <div class="feature-trio">
-      <div class="mini-showcase-card c-indigo">
-        <div class="mono-label">Left today</div>
-        <strong>{e(format_inr(abs(view.remaining_today_paise)))}{' over' if view.is_over else ''}</strong>
-      </div>
-      <div class="mini-showcase-card c-orange">
-        <div class="mono-label">Days left</div>
-        <strong>{days_now}d</strong>
-      </div>
-      <div class="mini-showcase-card c-green">
-        <div class="mono-label">Tomorrow est.</div>
-        <strong>{e(format_inr(view.tomorrow_preview_paise))}</strong>
-      </div>
-    </div>
-    <div class="group-card pad" style="margin-top:10px;display:flex;align-items:center;gap:12px;">
-      <div style="flex:1;min-width:0;">
-        <div style="font-size:13px;font-weight:600;color:var(--tx);">Deterministic arithmetic</div>
-        <div class="micro" style="margin-top:2px;">Tests daily cost against pool, Set aside, and bills.</div>
-      </div>
-      <span class="pill ok" style="flex-shrink:0;">Exact paise</span>
-    </div>
     {skipped_bar}
     {wait_rows_html}
     """

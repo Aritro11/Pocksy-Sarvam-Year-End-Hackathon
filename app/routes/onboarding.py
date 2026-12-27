@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 from typing import Any
 import uuid
@@ -19,6 +20,11 @@ from app.db import (
 )
 from app.demo_seed import create_demo_profile
 from app.domain import parse_inr_to_paise
+from app.domain.daily_budget import (
+    cadence_to_days,
+    normalize_cashflow_shape,
+    normalize_saving_style,
+)
 from app.i18n import build_lang_options_html, get_ui_strings, normalize_lang_code
 from app.routes.common import (
     STATIC_DIR,
@@ -28,7 +34,7 @@ from app.routes.common import (
     sarvam_configured,
     set_session_cookie,
 )
-from app.services import summarize_resolution_with_105b, warm_ui_translations
+from app.services import warm_ui_translations
 from app.ui import LOGO_SVG, e, render_page
 
 router = APIRouter()
@@ -52,6 +58,11 @@ async def manifest() -> Response:
         "icons": [
             {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
             {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        ],
+        "shortcuts": [
+            {"name": "Quick Add", "short_name": "Add", "url": "/capture?tab=type"},
+            {"name": "Before you buy", "short_name": "Buy?", "url": "/buy"},
+            {"name": "Chat with Pip", "short_name": "Pip", "url": "/ask"},
         ],
         "share_target": {
             "action": "/share-target",
@@ -108,17 +119,31 @@ async def static_file(filename: str) -> FileResponse:
 
 @router.post("/language")
 async def switch_language(request: Request, lang: str = Form(...), next: str = Form(default="/")) -> RedirectResponse:
+    import asyncio as _asyncio
+
     norm = normalize_lang_code(lang)
+    should_warm = False
+    quota_note = ""
     with get_conn() as conn:
         token, is_new = ensure_session_token(conn, request)
         _, profile = get_session_profile(conn, request)
         set_display_lang(conn, norm, profile, session_token=token)
+        if norm != "en-IN" and sarvam_configured():
+            should_warm, q_err = consume_sarvam_quota(conn, client_ip(request), units=1)
+            if not should_warm:
+                quota_note = q_err or "Daily translation limit reached."
         conn.commit()
-        if norm not in {"en-IN", "hi-IN"} and sarvam_configured():
-            allowed, _ = consume_sarvam_quota(conn, client_ip(request), units=1)
-            if allowed:
-                await warm_ui_translations(conn, norm, has_key=True)
+    if should_warm:
+        try:
+            with get_conn() as conn:
+                await _asyncio.wait_for(warm_ui_translations(conn, norm, has_key=True), timeout=30.0)
+        except Exception:  # noqa: BLE001
+            # Never fail a language switch with 500; uncached keys fall back cleanly to English.
+            pass
     safe_next = next if next.startswith("/") and not next.startswith("//") else "/"
+    if quota_note and safe_next == "/onboarding":
+        from urllib.parse import quote as _quote
+        safe_next = f"/onboarding?err={_quote('Translation limit reached for today — some labels are shown in English.')}"
     resp = RedirectResponse(url=safe_next, status_code=303)
     if is_new:
         set_session_cookie(resp, token, request)
@@ -126,128 +151,236 @@ async def switch_language(request: Request, lang: str = Form(...), next: str = F
 
 
 @router.get("/onboarding", response_class=HTMLResponse)
-async def onboarding_page(request: Request) -> HTMLResponse:
+async def onboarding_page(request: Request, err: str = "", step: str = "") -> HTMLResponse:
     default_next = (date.today() + timedelta(days=15)).isoformat()
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         lang = get_active_display_lang(conn, profile, session_token=token)
         ui = get_ui_strings(conn, lang)
 
+    err_html = f'<div class="warn-callout" id="onbErrBanner" style="margin-bottom:12px;">{e(err)}</div>' if err else ""
+    start_step = int(step) if step in {"0", "1", "2"} else -1
+
     back_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>'
     chev_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>'
 
-    wizard_js = """
+    wizard_js = f"""
     <script>
-    (function() {
+    (function() {{
+      const DRAFT_KEY = 'pocksy_onb_draft_v1';
+      const SERVER_STEP = {start_step};
       const landing = document.getElementById('onbLanding');
       const wizard = document.getElementById('onbWizard');
       const startBtn = document.getElementById('startFreshBtn');
       const backBtn = document.getElementById('wizBackBtn');
       const label = document.getElementById('wizStepLabel');
       const form = document.getElementById('onbForm');
+      const langForm = document.getElementById('onbLangForm');
+      const demoForm = document.getElementById('onbDemoForm');
       const steps = Array.from(document.querySelectorAll('.wiz-step'));
       const segs = Array.from(document.querySelectorAll('.wiz-seg'));
       let current = 0;
       let advanceTimer = null;
 
-      function clearPendingAdvance() {
-        if (advanceTimer) { clearTimeout(advanceTimer); advanceTimer = null; }
-      }
+      function saveDraft(inWizard) {{
+        if (!form) return;
+        const data = {{ inWizard: Boolean(inWizard), step: current, fields: {{}} }};
+        form.querySelectorAll('input[name]').forEach(el => {{
+          if (el.type === 'hidden' || el.name === 'display_lang') return;
+          if (el.type === 'radio') {{
+            if (el.checked) data.fields[el.name] = el.value;
+          }} else {{
+            data.fields[el.name] = el.value;
+          }}
+        }});
+        try {{ sessionStorage.setItem(DRAFT_KEY, JSON.stringify(data)); }} catch (_e) {{}}
+      }}
 
-      function showStep(idx, opts) {
+      function clearDraft() {{
+        try {{ sessionStorage.removeItem(DRAFT_KEY); }} catch (_e) {{}}
+      }}
+
+      function restoreDraft() {{
+        let raw = null;
+        try {{ raw = sessionStorage.getItem(DRAFT_KEY); }} catch (_e) {{ return false; }}
+        if (!raw) return false;
+        try {{
+          const data = JSON.parse(raw);
+          if (form && data.fields) {{
+            Object.entries(data.fields).forEach(([k, v]) => {{
+              const els = form.querySelectorAll('[name="' + k + '"]');
+              els.forEach(el => {{
+                if (el.type === 'radio') el.checked = (el.value === v);
+                else el.value = String(v);
+              }});
+            }});
+          }}
+          if (SERVER_STEP >= 0) {{
+            landing.hidden = true;
+            wizard.hidden = false;
+            showStep(SERVER_STEP, {{ dir: 'fwd', focus: true }});
+            return true;
+          }}
+          if (data.inWizard) {{
+            landing.hidden = true;
+            wizard.hidden = false;
+            showStep(Math.max(0, Math.min(steps.length - 1, Number(data.step) || 0)), {{ dir: 'fwd', focus: false }});
+            return true;
+          }}
+        }} catch (_e) {{}}
+        return false;
+      }}
+
+      function clearPendingAdvance() {{
+        if (advanceTimer) {{ clearTimeout(advanceTimer); advanceTimer = null; }}
+      }}
+
+      function syncModeFields() {{
+        const shapeEl = form && form.querySelector('input[name="cashflow_shape"]:checked');
+        const styleEl = form && form.querySelector('input[name="saving_style"]:checked');
+        const shape = shapeEl ? shapeEl.value : 'fixed_periodic';
+        const style = styleEl ? styleEl.value : 'save_first';
+        const isIrreg = shape === 'irregular';
+        const isMixed = shape === 'mixed';
+        const isCap = style === 'spend_cap';
+        const fixedGrp = document.getElementById('onbFixedFields');
+        const irregGrp = document.getElementById('onbIrregFields');
+        const mixedGrp = document.getElementById('onbMixedFields');
+        const capGrp = document.getElementById('onbCapFields');
+        const sfGrp = document.getElementById('onbSaveFirstFields');
+        const nextInp = document.getElementById('next_inflow_date');
+        if (fixedGrp) fixedGrp.hidden = isIrreg;
+        if (irregGrp) irregGrp.hidden = !isIrreg;
+        if (mixedGrp) mixedGrp.hidden = !isMixed;
+        if (capGrp) capGrp.hidden = !isCap;
+        if (sfGrp) sfGrp.hidden = isCap;
+        if (nextInp) nextInp.required = !isIrreg;
+      }}
+
+      function showStep(idx, opts) {{
         clearPendingAdvance();
         const dir = (opts && opts.dir) || 'fwd';
         const focusFirst = Boolean(opts && opts.focus);
         current = idx;
-        steps.forEach((s, i) => {
+        steps.forEach((s, i) => {{
           const on = i === idx;
           s.classList.remove('active', 'from-back');
-          if (on) {
+          if (on) {{
             void s.offsetWidth;
             if (dir === 'back') s.classList.add('from-back');
             s.classList.add('active');
-          }
-        });
+          }}
+        }});
         segs.forEach((g, i) => g.classList.toggle('done', i <= idx));
-        if (label) label.textContent = 'Step ' + (idx + 1) + ' of ' + steps.length;
-        if (focusFirst && idx !== 1) {
+        const stepTpl = {json.dumps(ui['onb_step_of'], ensure_ascii=False)};
+        if (label) label.textContent = stepTpl.replace('{{cur}}', String(idx + 1)).replace('{{total}}', String(steps.length));
+        const errBanner = document.getElementById('onbErrBanner');
+        if (errBanner && opts && opts.clearErr) errBanner.hidden = true;
+        syncModeFields();
+        if (focusFirst && idx !== 1) {{
           const inp = steps[idx].querySelector('input[type="text"]:not([hidden])');
-          if (inp && !inp.value.trim()) setTimeout(() => inp.focus({ preventScroll: true }), 120);
-        }
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+          if (inp && !inp.value.trim()) setTimeout(() => inp.focus({{ preventScroll: true }}), 120);
+        }}
+        saveDraft(true);
+        window.scrollTo({{ top: 0, behavior: 'smooth' }});
+      }}
 
-      function validateStep(idx) {
+      function validateStep(idx) {{
         const fields = Array.from(steps[idx].querySelectorAll('input, select, textarea'));
-        for (const el of fields) {
+        for (const el of fields) {{
           if (el.type === 'hidden') continue;
           if (!el.reportValidity()) return false;
-        }
+        }}
         return true;
-      }
+      }}
 
-      function scheduleAdvance() {
+      function scheduleAdvance() {{
         clearPendingAdvance();
         if (current >= steps.length - 1) return;
-        advanceTimer = setTimeout(() => {
+        advanceTimer = setTimeout(() => {{
           advanceTimer = null;
-          if (validateStep(current)) showStep(current + 1, { dir: 'fwd', focus: true });
-        }, 260);
-      }
+          if (validateStep(current)) showStep(current + 1, {{ dir: 'fwd', focus: true }});
+        }}, 260);
+      }}
 
-      if (startBtn) {
-        startBtn.addEventListener('click', () => {
+      if (startBtn) {{
+        startBtn.addEventListener('click', () => {{
           landing.hidden = true;
           wizard.hidden = false;
-          showStep(0, { dir: 'fwd', focus: true });
-        });
-      }
+          showStep(0, {{ dir: 'fwd', focus: true }});
+        }});
+      }}
 
-      if (backBtn) {
-        backBtn.addEventListener('click', () => {
+      if (backBtn) {{
+        backBtn.addEventListener('click', () => {{
           clearPendingAdvance();
-          if (current === 0) {
+          if (current === 0) {{
             wizard.hidden = true;
             landing.hidden = false;
-          } else {
-            showStep(current - 1, { dir: 'back', focus: false });
-          }
-        });
-      }
+            saveDraft(false);
+          }} else {{
+            showStep(current - 1, {{ dir: 'back', focus: false, clearErr: true }});
+          }}
+        }});
+      }}
 
-      document.querySelectorAll('[data-wiz-next]').forEach(btn => {
-        btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-wiz-next]').forEach(btn => {{
+        btn.addEventListener('click', () => {{
           clearPendingAdvance();
           if (!validateStep(current)) return;
-          if (current < steps.length - 1) showStep(current + 1, { dir: 'fwd', focus: true });
-        });
-      });
+          if (current < steps.length - 1) showStep(current + 1, {{ dir: 'fwd', focus: true, clearErr: true }});
+        }});
+      }});
 
-      // Auto-advance when a radio option is selected and the step's text input is already filled
-      document.querySelectorAll('.opt-card input[type="radio"]').forEach(radio => {
-        radio.addEventListener('click', () => {
+      document.querySelectorAll('.opt-card input[type="radio"]').forEach(radio => {{
+        radio.addEventListener('click', () => {{
+          syncModeFields();
+          saveDraft(true);
           const stepEl = radio.closest('.wiz-step');
           if (!stepEl || !stepEl.classList.contains('active')) return;
+          if (radio.name === 'saving_style' || radio.name === 'main_problem') return;
           const textInp = stepEl.querySelector('input[type="text"]');
-          if (textInp && !textInp.value.trim()) {
-            setTimeout(() => textInp.focus({ preventScroll: true }), 80);
+          if (textInp && !textInp.value.trim()) {{
+            setTimeout(() => textInp.focus({{ preventScroll: true }}), 80);
             return;
-          }
+          }}
           scheduleAdvance();
-        });
-      });
+        }});
+      }});
+      syncModeFields();
 
-      if (form) {
-        form.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter' && ev.target.tagName === 'INPUT' && ev.target.type !== 'submit' && current < steps.length - 1) {
+      if (form) {{
+        form.addEventListener('input', () => saveDraft(!wizard.hidden));
+        form.addEventListener('change', () => saveDraft(!wizard.hidden));
+        form.addEventListener('submit', () => saveDraft(true));
+        form.addEventListener('keydown', (ev) => {{
+          if (ev.key === 'Enter' && ev.target.tagName === 'INPUT' && ev.target.type !== 'submit' && current < steps.length - 1) {{
             ev.preventDefault();
             clearPendingAdvance();
-            if (validateStep(current)) showStep(current + 1, { dir: 'fwd', focus: true });
-          }
-        });
-      }
-    })();
+            if (validateStep(current)) showStep(current + 1, {{ dir: 'fwd', focus: true }});
+          }}
+        }});
+      }}
+
+      if (langForm) {{
+        langForm.addEventListener('submit', () => saveDraft(!wizard.hidden));
+        const sel = langForm.querySelector('select[name="lang"]');
+        if (sel) sel.addEventListener('change', () => saveDraft(!wizard.hidden));
+      }}
+      if (demoForm) demoForm.addEventListener('submit', () => clearDraft());
+
+      if (!restoreDraft() && SERVER_STEP >= 0) {{
+        landing.hidden = true;
+        wizard.hidden = false;
+        showStep(SERVER_STEP, {{ dir: 'fwd', focus: true }});
+      }}
+    }})();
     </script>"""
+
+    try:
+        step_label_1 = ui["onb_step_of"].format(cur=1, total=3)
+    except (KeyError, ValueError):
+        step_label_1 = "Step 1 of 3"
 
     body = f"""
     <header class="topbar" style="position:static;margin-bottom:4px;">
@@ -255,28 +388,30 @@ async def onboarding_page(request: Request) -> HTMLResponse:
         <span class="brand-icon">{LOGO_SVG}</span>
         <span class="brand-wordmark">Pocksy<span class="brand-dot">.</span></span>
       </div>
-      <form action="/language" method="post" class="inline">
+      <form action="/language" method="post" class="inline" id="onbLangForm">
         <input type="hidden" name="next" value="/onboarding">
         <select name="lang" class="lang-select" aria-label="Display language" onchange="this.form.submit()">
           {build_lang_options_html(lang)}
         </select>
       </form>
     </header>
+    {err_html}
 
     <section class="onb-minimal" id="onbLanding">
-      <h1>Know what you can spend today without running out before payday.</h1>
+      <h1>{e(ui['onb_headline'])}</h1>
+      <p class="onb-audience">{e(ui['onb_audience'])}</p>
       <div class="onb-actions">
-        <form action="/demo/start" method="post">
-          <button type="submit" class="btn-primary">Try Live Demo</button>
+        <form action="/demo/start" method="post" id="onbDemoForm">
+          <button type="submit" class="btn-primary">{e(ui['onb_try_demo'])}</button>
         </form>
-        <button type="button" id="startFreshBtn" class="btn-secondary">Start fresh</button>
+        <button type="button" id="startFreshBtn" class="btn-secondary">{e(ui['onb_start_fresh'])}</button>
       </div>
     </section>
 
     <section class="onb-wizard" id="onbWizard" hidden>
       <div class="wiz-nav">
-        <button type="button" id="wizBackBtn" class="wiz-back">{back_svg}<span>Back</span></button>
-        <span id="wizStepLabel" class="mono-label">Step 1 of 3</span>
+        <button type="button" id="wizBackBtn" class="wiz-back">{back_svg}<span>{e(ui['onb_back'])}</span></button>
+        <span id="wizStepLabel" class="mono-label">{e(step_label_1)}</span>
       </div>
       <div class="wiz-progress" aria-hidden="true">
         <span class="wiz-seg done"></span>
@@ -288,93 +423,153 @@ async def onboarding_page(request: Request) -> HTMLResponse:
         <input type="hidden" name="display_lang" value="{e(lang)}">
 
         <div class="wiz-step active" data-step="0">
-          <h2 class="wiz-title">Your profile</h2>
-          <p class="wiz-sub">Stored in this browser. Clearing site data resets it.</p>
+          <h2 class="wiz-title">{e(ui['onb_step1_title'])}</h2>
+          <p class="wiz-sub">{e(ui['onb_step1_sub'])}</p>
           <div class="field" style="margin-top:0;">
-            <label for="user_name">Name</label>
+            <label for="user_name">{e(ui['onb_name_label'])}</label>
             <input id="user_name" name="user_name" type="text" placeholder="Your name" autocomplete="given-name" required>
           </div>
           <div class="field" style="margin-top:18px;">
-            <label>Income pattern</label>
-            <div class="opt-list" role="radiogroup" aria-label="Income pattern">
+            <span class="field-label" id="lbl_cashflow_q">{e(ui['onb_cashflow_q'])}</span>
+            <div class="micro" style="margin-bottom:8px;">{e(ui['onb_cashflow_note'])}</div>
+            <div class="opt-list" role="radiogroup" aria-labelledby="lbl_cashflow_q">
               <label class="opt-card">
-                <input type="radio" name="income_pattern" value="fixed_date" required>
-                <span class="opt-copy"><span class="opt-title">Fixed date</span><span class="opt-desc">Monthly salary</span></span>
+                <input type="radio" name="cashflow_shape" value="fixed_periodic" required>
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_cf_fixed_t'])}</span><span class="opt-desc">{e(ui['onb_cf_fixed_d'])}</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
               <label class="opt-card">
-                <input type="radio" name="income_pattern" value="lump_sum">
-                <span class="opt-copy"><span class="opt-title">Lump sum</span><span class="opt-desc">Allowance or scholarship</span></span>
+                <input type="radio" name="cashflow_shape" value="irregular">
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_cf_irreg_t'])}</span><span class="opt-desc">{e(ui['onb_cf_irreg_d'])}</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
               <label class="opt-card">
-                <input type="radio" name="income_pattern" value="irregular">
-                <span class="opt-copy"><span class="opt-title">Irregular</span><span class="opt-desc">Freelance or gigs</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
-              </label>
-              <label class="opt-card">
-                <input type="radio" name="income_pattern" value="mixed">
-                <span class="opt-copy"><span class="opt-title">Mixed</span><span class="opt-desc">Multiple sources</span></span>
+                <input type="radio" name="cashflow_shape" value="mixed">
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_cf_mixed_t'])}</span><span class="opt-desc">{e(ui['onb_cf_mixed_d'])}</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
             </div>
           </div>
           <div class="wiz-footer">
-            <button type="button" class="btn-primary" data-wiz-next>Continue</button>
+            <button type="button" class="btn-primary" data-wiz-next>{e(ui['onb_continue'])}</button>
           </div>
         </div>
 
         <div class="wiz-step" data-step="1">
-          <h2 class="wiz-title">Your goal</h2>
-          <p class="wiz-sub">Pick what you want to keep an eye on.</p>
+          <h2 class="wiz-title">{e(ui['onb_step2_title'])}</h2>
+          <p class="wiz-sub">{e(ui['onb_step2_sub'])}</p>
           <div class="field" style="margin-top:0;">
-            <label>Main focus</label>
-            <div class="opt-list" role="radiogroup" aria-label="Main focus">
+            <span class="field-label" id="lbl_style_q">{e(ui['onb_style_q'])}</span>
+            <div class="opt-list" role="radiogroup" aria-labelledby="lbl_style_q">
               <label class="opt-card">
-                <input type="radio" name="main_problem" value="Small daily spends" required>
-                <span class="opt-copy"><span class="opt-title">Small daily spends</span></span>
+                <input type="radio" name="saving_style" value="save_first" checked required>
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_style_sf_t'])}</span><span class="opt-desc">{e(ui['onb_style_sf_d'])}</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
               <label class="opt-card">
-                <input type="radio" name="main_problem" value="Running short early">
-                <span class="opt-copy"><span class="opt-title">Running short early</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
-              </label>
-              <label class="opt-card">
-                <input type="radio" name="main_problem" value="Impulse buys">
-                <span class="opt-copy"><span class="opt-title">Impulse buys</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
-              </label>
-              <label class="opt-card">
-                <input type="radio" name="main_problem" value="Missing cash and UPI">
-                <span class="opt-copy"><span class="opt-title">Missing cash and UPI</span></span>
+                <input type="radio" name="saving_style" value="spend_cap">
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_style_cap_t'])}</span><span class="opt-desc">{e(ui['onb_style_cap_d'])}</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
             </div>
           </div>
           <div class="field" style="margin-top:18px;">
-            <label for="resolution_text">One-line resolution</label>
+            <span class="field-label" id="lbl_focus_q">{e(ui['onb_focus_label'])}</span>
+            <div class="opt-list" role="radiogroup" aria-labelledby="lbl_focus_q">
+              <label class="opt-card">
+                <input type="radio" name="main_problem" value="Small daily spends" required>
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_small'])}</span></span>
+                <span class="opt-radio" aria-hidden="true"></span>
+              </label>
+              <label class="opt-card">
+                <input type="radio" name="main_problem" value="Running short early">
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_short'])}</span></span>
+                <span class="opt-radio" aria-hidden="true"></span>
+              </label>
+              <label class="opt-card">
+                <input type="radio" name="main_problem" value="Impulse buys">
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_impulse'])}</span></span>
+                <span class="opt-radio" aria-hidden="true"></span>
+              </label>
+              <label class="opt-card">
+                <input type="radio" name="main_problem" value="Missing cash and UPI">
+                <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_missing'])}</span></span>
+                <span class="opt-radio" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+          <div class="field" style="margin-top:18px;">
+            <label for="resolution_text">{e(ui['onb_resolution_label'])}</label>
             <input id="resolution_text" name="resolution_text" type="text" placeholder="End each month with ₹3,000 left" required>
           </div>
           <div class="wiz-footer">
-            <button type="button" class="btn-primary" data-wiz-next>Continue</button>
+            <button type="button" class="btn-primary" data-wiz-next>{e(ui['onb_continue'])}</button>
           </div>
         </div>
 
         <div class="wiz-step" data-step="2">
-          <h2 class="wiz-title">Starting numbers</h2>
-          <p class="wiz-sub">Used to calculate your daily allowance.</p>
+          <h2 class="wiz-title">{e(ui['onb_step3_title'])}</h2>
+          <p class="wiz-sub">{e(ui['onb_step3_sub'])}</p>
           <div class="field" style="margin-top:0;">
-            <label for="starting_balance">Spending balance (₹)</label>
+            <label for="starting_balance">{e(ui['onb_balance_label'])}</label>
             <input id="starting_balance" name="starting_balance" type="text" inputmode="decimal" placeholder="9,000" required>
           </div>
-          <div class="field">
-            <label for="next_inflow_date">Next inflow date</label>
-            <input id="next_inflow_date" name="next_inflow_date" type="date" value="{e(default_next)}" required>
+          <div id="onbFixedFields">
+            <div class="grid-2 field">
+              <div>
+                <label for="inflow_cadence">{e(ui['onb_cadence_label'])}</label>
+                <select id="inflow_cadence" name="inflow_cadence">
+                  <option value="monthly" selected>{e(ui['onb_cad_monthly'])}</option>
+                  <option value="biweekly">{e(ui['onb_cad_biweekly'])}</option>
+                  <option value="weekly">{e(ui['onb_cad_weekly'])}</option>
+                </select>
+              </div>
+              <div>
+                <label for="next_inflow_date">{e(ui['onb_next_inflow_label'])}</label>
+                <input id="next_inflow_date" name="next_inflow_date" type="date" value="{e(default_next)}">
+              </div>
+            </div>
+          </div>
+          <div id="onbIrregFields" hidden>
+            <div class="field">
+              <label for="target_runway_days">{e(ui['onb_runway_label'])}</label>
+              <input id="target_runway_days" name="target_runway_days" type="number" min="7" max="365" value="45" placeholder="45">
+              <div class="micro" style="margin-top:4px;">{e(ui['onb_runway_note'])}</div>
+            </div>
+          </div>
+          <div id="onbMixedFields" hidden>
+            <div class="field">
+              <label for="floor_amount">{e(ui['onb_floor_label'])}</label>
+              <input id="floor_amount" name="floor_amount" type="text" inputmode="decimal" placeholder="0">
+            </div>
+          </div>
+          <div id="onbCapFields" hidden>
+            <div class="grid-2 field">
+              <div>
+                <label for="cycle_cap">{e(ui['onb_cap_label'])}</label>
+                <input id="cycle_cap" name="cycle_cap" type="text" inputmode="decimal" placeholder="12,000">
+              </div>
+              <div>
+                <label for="cycle_cap_buffer_pct">{e(ui['onb_buffer_label'])}</label>
+                <input id="cycle_cap_buffer_pct" name="cycle_cap_buffer_pct" type="number" min="0" max="50" value="10">
+              </div>
+            </div>
+          </div>
+          <div id="onbSaveFirstFields">
+            <div class="grid-2 field">
+              <div>
+                <label for="save_first_target">{e(ui['onb_sf_target_label'])}</label>
+                <input id="save_first_target" name="save_first_target" type="text" inputmode="decimal" placeholder="2,000">
+              </div>
+              <div>
+                <label for="save_first_pct">{e(ui['onb_sf_pct_label'])}</label>
+                <input id="save_first_pct" name="save_first_pct" type="number" min="0" max="90" value="0" placeholder="20">
+              </div>
+            </div>
           </div>
 
           <details class="opt-extras">
-            <summary><span>Optional goal target</span>{chev_svg}</summary>
+            <summary><span>{e(ui['onb_optional_goal'])}</span>{chev_svg}</summary>
             <div class="grid-2 field">
               <div>
                 <label for="set_aside">Set aside (₹)</label>
@@ -392,7 +587,7 @@ async def onboarding_page(request: Request) -> HTMLResponse:
           </details>
 
           <div class="wiz-footer">
-            <button type="submit" class="btn-primary">Create ledger</button>
+            <button type="submit" class="btn-primary">{e(ui['onb_create_ledger'])}</button>
           </div>
         </div>
       </form>
@@ -424,11 +619,20 @@ async def start_demo(request: Request) -> RedirectResponse:
 async def submit_onboarding(
     request: Request,
     user_name: str = Form(...),
-    income_pattern: str = Form(...),
     main_problem: str = Form(...),
     resolution_text: str = Form(...),
     starting_balance: str = Form(...),
-    next_inflow_date: str = Form(...),
+    cashflow_shape: str = Form(default=""),
+    income_pattern: str = Form(default=""),
+    saving_style: str = Form(default="save_first"),
+    inflow_cadence: str = Form(default="monthly"),
+    next_inflow_date: str = Form(default=""),
+    target_runway_days: int = Form(default=45),
+    floor_amount: str = Form(default="0"),
+    cycle_cap: str = Form(default="0"),
+    cycle_cap_buffer_pct: int = Form(default=10),
+    save_first_target: str = Form(default="0"),
+    save_first_pct: int = Form(default=0),
     set_aside: str = Form(default="0"),
     set_aside_target: str = Form(default="0"),
     set_aside_target_date: str = Form(default=""),
@@ -436,7 +640,33 @@ async def submit_onboarding(
 ) -> RedirectResponse:
     bal_paise = parse_inr_to_paise(starting_balance)
     if bal_paise is None:
-        raise HTTPException(status_code=400, detail="Enter a valid starting balance.")
+        return RedirectResponse(
+            url="/onboarding?step=2&err=Enter+a+valid+starting+balance.",
+            status_code=303,
+        )
+    shape = normalize_cashflow_shape(cashflow_shape or income_pattern or "fixed_periodic")
+    legacy_pattern = income_pattern.strip() or (
+        "irregular" if shape == "irregular" else ("mixed" if shape == "mixed" else "fixed_date")
+    )
+    style = normalize_saving_style(saving_style)
+    cadence = inflow_cadence.strip().lower() if inflow_cadence.strip().lower() in {"weekly", "biweekly", "monthly", "custom"} else "monthly"
+    cyc_days = cadence_to_days(cadence, 30)
+    runway_d = max(7, min(365, int(target_runway_days or 45)))
+    floor_paise = parse_inr_to_paise(floor_amount) or 0
+    cap_paise = parse_inr_to_paise(cycle_cap) or 0
+    buf_pct = max(0, min(50, int(cycle_cap_buffer_pct or 10)))
+    sf_target_paise = parse_inr_to_paise(save_first_target) or 0
+    sf_pct = max(0, min(90, int(save_first_pct or 0)))
+
+    safe_inflow_date = next_inflow_date.strip()
+    if not safe_inflow_date:
+        safe_inflow_date = (date.today() + timedelta(days=runway_d if shape == "irregular" else cyc_days)).isoformat()
+    else:
+        try:
+            date.fromisoformat(safe_inflow_date)
+        except ValueError:
+            safe_inflow_date = (date.today() + timedelta(days=runway_d if shape == "irregular" else cyc_days)).isoformat()
+
     aside_paise = parse_inr_to_paise(set_aside) or 0
     target_paise = parse_inr_to_paise(set_aside_target) or 0
     target_date_val = set_aside_target_date.strip() or None
@@ -447,12 +677,8 @@ async def submit_onboarding(
             target_date_val = None
     norm_lang = normalize_lang_code(display_lang)
 
-    goal_summary = resolution_text.strip()[:80]
-    if sarvam_configured():
-        with get_conn() as conn:
-            allowed, _ = consume_sarvam_quota(conn, client_ip(request), units=1)
-        if allowed:
-            goal_summary = await summarize_resolution_with_105b(resolution_text, display_lang=norm_lang)
+    # Preserve the user's exact resolution wording and currency figures verbatim.
+    goal_summary = resolution_text.strip()[:200]
 
     profile_id = "usr-" + uuid.uuid4().hex[:8]
     with get_conn() as conn:
@@ -463,23 +689,37 @@ async def submit_onboarding(
             (id, is_demo, user_name, income_pattern, main_problem, resolution_text,
              resolution_goal_summary, next_inflow_date, cycle_days, set_aside_paise,
              set_aside_target_paise, set_aside_label, set_aside_target_date, display_lang,
-             opening_baseline_balance_paise, last_balance_checked_at, created_at)
-            VALUES (?, 0, ?, ?, ?, ?, ?, ?, 30, ?, ?, ?, ?, ?, NULL, NULL, ?)
+             opening_baseline_balance_paise, last_balance_checked_at, created_at,
+             cashflow_shape, saving_style, inflow_cadence, target_runway_days,
+             floor_amount_paise, cycle_cap_paise, cycle_cap_buffer_pct,
+             save_first_target_paise, save_first_pct, cycle_start_date)
+            VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 profile_id,
                 user_name.strip()[:80],
-                income_pattern,
+                legacy_pattern,
                 main_problem.strip()[:120],
                 resolution_text.strip()[:200],
                 goal_summary,
-                next_inflow_date,
+                safe_inflow_date,
+                cyc_days,
                 aside_paise,
                 target_paise,
                 "Set aside goal" if target_paise > 0 else "",
                 target_date_val,
                 norm_lang,
                 _now_iso(),
+                shape,
+                style,
+                cadence,
+                runway_d,
+                floor_paise,
+                cap_paise,
+                buf_pct,
+                sf_target_paise,
+                sf_pct,
+                date.today().isoformat(),
             ),
         )
         conn.execute(

@@ -30,9 +30,10 @@ from app.domain.insights import (
     compute_worth_it_summary,
     detect_recurring_spends,
 )
-from app.domain.parsing import extract_utr, parse_receipt_datetime
+from app.domain.parsing import extract_utr, parse_receipt_datetime, parse_receipt_datetime_checked
 from app.domain.rules import name_match_level
 from app.i18n import (
+    ASK_TEMPLATES_EN,
     UI_EN,
     fill_ask_template,
     get_cached_translation,
@@ -107,32 +108,77 @@ async def translate_and_cache(
     return clean
 
 
-async def warm_ui_translations(conn: sqlite3.Connection, target_lang: str, *, has_key: bool) -> int:
-    """Translate and SQLite-cache missing UI strings for non-English/Hindi languages."""
+async def _warm_string_list(
+    conn: sqlite3.Connection,
+    strings: list[str],
+    target_lang: str,
+    *,
+    has_key: bool,
+) -> int:
     norm_tgt = normalize_lang_code(target_lang)
-    if norm_tgt in {"en-IN", "hi-IN"} or not has_key:
+    if norm_tgt == "en-IN" or not has_key:
         return 0
-    missing = [val for val in UI_EN.values() if get_cached_translation(conn, "en-IN", norm_tgt, val) is None]
+    missing = [val for val in strings if get_cached_translation(conn, "en-IN", norm_tgt, val) is None]
     if not missing:
         return 0
-    sem = asyncio.Semaphore(5)
+    sem = asyncio.Semaphore(3)
 
     async def _one(src: str) -> tuple[str, str, str] | None:
         async with sem:
-            res = await translate_text_api(src, target_language_code=norm_tgt, source_language_code="en-IN")
-            if res.get("ok") and res.get("translated_text"):
-                return (src, str(res["translated_text"]), str(res.get("model") or "translate"))
+            for attempt in range(3):
+                try:
+                    res = await asyncio.wait_for(
+                        translate_text_api(src, target_language_code=norm_tgt, source_language_code="en-IN"),
+                        timeout=12.0,
+                    )
+                except Exception:  # noqa: BLE001
+                    res = {"ok": False}
+                if res.get("ok") and res.get("translated_text"):
+                    return (src, str(res["translated_text"]), str(res.get("model") or "translate"))
+                if attempt < 2:
+                    await asyncio.sleep(0.6 * (attempt + 1))
             return None
 
-    results = await asyncio.gather(*[_one(s) for s in missing])
     stored = 0
-    for item in results:
-        if item:
-            put_cached_translation(conn, "en-IN", norm_tgt, item[0], item[1], item[2])
-            stored += 1
-    if stored:
-        conn.commit()
+    tasks = [asyncio.create_task(_one(s)) for s in missing]
+    try:
+        for fut in asyncio.as_completed(tasks):
+            item = await fut
+            if isinstance(item, tuple) and len(item) == 3:
+                src_txt, tr_txt, model_name = item
+                req = set(re.findall(r"\{[a-z_]+\}", src_txt))
+                if req and set(re.findall(r"\{[^}]+\}", tr_txt)) != req:
+                    continue
+                put_cached_translation(conn, "en-IN", norm_tgt, src_txt, tr_txt, model_name)
+                conn.commit()
+                stored += 1
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
     return stored
+
+
+async def warm_ask_templates(conn: sqlite3.Connection, target_lang: str, *, has_key: bool) -> int:
+    """Translate and SQLite-cache missing Ask Pocksy templates for non-English languages."""
+    return await _warm_string_list(conn, list(ASK_TEMPLATES_EN.values()), target_lang, has_key=has_key)
+
+
+async def warm_ui_translations(conn: sqlite3.Connection, target_lang: str, *, has_key: bool) -> int:
+    """Translate and SQLite-cache missing UI strings for non-English languages.
+
+    Prioritizes onboarding landing keys first so the initial screen renders translated immediately,
+    and saves every string to the global SQLite cache as soon as it finishes.
+    """
+    priority = [
+        UI_EN["onb_headline"],
+        UI_EN["onb_audience"],
+        UI_EN["onb_try_demo"],
+        UI_EN["onb_start_fresh"],
+        UI_EN["tagline"],
+    ]
+    unique_ui = list(dict.fromkeys([*priority, *UI_EN.values()]))
+    return await _warm_string_list(conn, unique_ui, target_lang, has_key=has_key)
 
 
 async def parse_text_entries_with_105b(
@@ -360,11 +406,30 @@ ASK_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_category_totals",
-            "description": "Get exact spending totals grouped by category for the last N days.",
+            "description": "Get exact spending totals grouped by category for the last N days. Optionally filter to a single category (Food, Transport, Bills, Shopping, Study, Health, Other).",
             "parameters": {
                 "type": "object",
-                "properties": {"days": {"type": "integer", "description": "Lookback window in days (e.g. 7, 14, 30)."}},
+                "properties": {
+                    "days": {"type": "integer", "description": "Lookback window in days (e.g. 7, 14, 30)."},
+                    "category": {"type": "string", "description": "Optional single category filter (Food, Transport, Bills, Shopping, Study, Health, Other)."},
+                },
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_goal_progress",
+            "description": "Get the user's current savings goal target, Set aside progress, percentage complete, target date, and resolution text.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_promise_status",
+            "description": "Get the user's active weekly habit promise and factual progress count since the start of the week.",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
@@ -416,11 +481,17 @@ def execute_ask_tool(conn: sqlite3.Connection, profile: sqlite3.Row, tool_name: 
     if tool_name == "get_safe_today_breakdown":
         accounted = get_money_accounted_for(conn, profile)
         return {
+            "cashflow_shape": snap["cashflow_shape"],
+            "saving_style": snap["saving_style"],
             "safe_today_fixed": format_inr(view.opening_allowed_paise),
             "spent_today": format_inr(view.spent_today_paise),
             "remaining_today": format_inr(abs(view.remaining_today_paise)) + (" over" if view.is_over else " left"),
             "tomorrow_estimate": format_inr(view.tomorrow_preview_paise),
             "days_remaining": view.days_remaining,
+            "runway_days": snap["runway_days"],
+            "cycle_cap": format_inr(snap["cycle_cap_paise"]) if snap["cap_active"] else None,
+            "cap_remaining": format_inr(snap["cap_remaining_paise"]) if snap["cap_active"] and snap["cap_remaining_paise"] is not None else None,
+            "is_good_cycle": snap["is_good_cycle"],
             "spending_pool": format_inr(snap["spending_balance_paise"]),
             "savings_separate": format_inr(snap["savings_balance_paise"]),
             "set_aside": format_inr(snap["set_aside_paise"]),
@@ -433,8 +504,15 @@ def execute_ask_tool(conn: sqlite3.Connection, profile: sqlite3.Row, tool_name: 
         from datetime import date, timedelta
 
         days = max(1, min(365, int(args.get("days") or 30)))
+        cat_filter = str(args.get("category") or "").strip().title()
         since = (date.today() - timedelta(days=days)).isoformat()
         rows = compute_category_totals(facts, since_iso=since)
+        if cat_filter in _VALID_CATS:
+            matched = [r for r in rows if str(r["category"]).title() == cat_filter]
+            if not matched:
+                return {"window_days": days, "category": cat_filter, "total": format_inr(0), "count": 0}
+            m = matched[0]
+            return {"window_days": days, "category": m["category"], "total": format_inr(m["total_paise"]), "count": m["count"], "share_pct": m["share_pct"]}
         return {
             "window_days": days,
             "categories": [
@@ -442,6 +520,32 @@ def execute_ask_tool(conn: sqlite3.Connection, profile: sqlite3.Row, tool_name: 
                 for r in rows
             ],
         }
+
+    if tool_name == "get_goal_progress":
+        gp = snap["goal_pacing"]
+        label = str(profile["set_aside_label"] or profile["resolution_text"] or "Set aside goal").strip()
+        target_date = str(profile["set_aside_target_date"] or "").strip() if "set_aside_target_date" in profile.keys() else ""
+        return {
+            "label": label,
+            "saved": format_inr(int(snap["set_aside_paise"])),
+            "target": format_inr(int(profile["set_aside_target_paise"] or 0)) if gp["has_goal"] else None,
+            "percent": int(gp["percent"]),
+            "remaining": format_inr(int(gp["remaining_paise"])),
+            "required_per_day": format_inr(int(gp["required_per_day_paise"])) if gp["required_per_day_paise"] else None,
+            "required_per_week": format_inr(int(gp["required_per_week_paise"])) if gp["required_per_week_paise"] else None,
+            "status": str(gp["status"]),
+            "target_date": target_date or None,
+        }
+
+    if tool_name == "get_promise_status":
+        promise = conn.execute(
+            "SELECT * FROM promises WHERE profile_id = ? AND outcome = 'active' ORDER BY created_at DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if promise is None:
+            return {"active": False}
+        progress = compute_promise_progress(str(promise["text"]), str(promise["week_start_iso"]), facts)
+        return {"active": True, "text": str(promise["text"]), "progress": progress}
 
     if tool_name == "get_worth_it_summary":
         s = compute_worth_it_summary(facts)
@@ -581,12 +685,63 @@ def build_ask_answer_from_tool(
         from datetime import date, timedelta
 
         days = max(1, min(365, int(args.get("days") or 30)))
+        cat_filter = str(args.get("category") or "").strip().title()
         since = (date.today() - timedelta(days=days)).isoformat()
         rows = compute_category_totals(facts, since_iso=since)
+        if cat_filter in _VALID_CATS:
+            matched = [r for r in rows if str(r["category"]).title() == cat_filter]
+            if not matched:
+                return fill_ask_template(conn, "category_single_empty", display_lang, category=cat_filter, days=days)
+            m = matched[0]
+            return fill_ask_template(
+                conn,
+                "category_single",
+                display_lang,
+                category=str(m["category"]),
+                days=days,
+                total=format_inr(int(m["total_paise"])),
+                count=int(m["count"]),
+            )
         if not rows:
             return fill_ask_template(conn, "category_empty", display_lang, days=days)
         summary = ", ".join(f"{r['category']} {format_inr(r['total_paise'])}" for r in rows[:5])
         return fill_ask_template(conn, "category_top", display_lang, days=days, summary=summary)
+
+    if tool_name == "get_goal_progress":
+        target_p = int(profile["set_aside_target_paise"] or 0) if "set_aside_target_paise" in profile.keys() else 0
+        saved_p = int(snap["set_aside_paise"])
+        if target_p <= 0:
+            return fill_ask_template(conn, "goal_empty", display_lang, saved=format_inr(saved_p))
+        label = str(profile["set_aside_label"] or profile["resolution_text"] or "Set aside goal").strip()
+        target_date = str(profile["set_aside_target_date"] or "").strip() if "set_aside_target_date" in profile.keys() else ""
+        pct = min(100, round((saved_p * 100) / target_p))
+        by_date = f" (target date {target_date})" if target_date else ""
+        return fill_ask_template(
+            conn,
+            "goal_progress",
+            display_lang,
+            label=label,
+            saved=format_inr(saved_p),
+            target=format_inr(target_p),
+            pct=pct,
+            by_date=by_date,
+        )
+
+    if tool_name == "get_promise_status":
+        promise = conn.execute(
+            "SELECT * FROM promises WHERE profile_id = ? AND outcome = 'active' ORDER BY created_at DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if promise is None:
+            return fill_ask_template(conn, "promise_empty", display_lang)
+        progress = compute_promise_progress(str(promise["text"]), str(promise["week_start_iso"]), facts)
+        return fill_ask_template(
+            conn,
+            "promise_active",
+            display_lang,
+            text=str(promise["text"]),
+            progress=progress,
+        )
 
     if tool_name == "get_worth_it_summary":
         s = compute_worth_it_summary(facts)
@@ -663,9 +818,13 @@ async def ask_pocksy(
             "transcript": question,
         }
 
+    # Lazily warm Ask templates so non-English languages never silently reply in English.
+    if normalize_lang_code(display_lang) != "en-IN":
+        await warm_ask_templates(conn, display_lang, has_key=True)
+
     tools_used: list[str] = []
     parts: list[str] = []
-    for tc in tool_calls[:2]:
+    for tc in tool_calls[:3]:
         fn = tc.get("function") or {}
         name = str(fn.get("name") or "")
         raw_args = fn.get("arguments") or "{}"
@@ -742,7 +901,7 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
             continue
         desc = str(row.get(desc_col) or "").strip() if desc_col else ""
         date_raw = str(row.get(date_col) or "").strip() if date_col else ""
-        date_iso = parse_receipt_datetime(date_raw, fallback_date_iso=fallback_date_iso)
+        date_iso, date_fallback = parse_receipt_datetime_checked(date_raw, fallback_date_iso=fallback_date_iso)
         utr = extract_utr(str(row.get(utr_col) or "")) if utr_col else None
         if not utr:
             utr = extract_utr(desc)
@@ -781,6 +940,8 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
                 "payee": (desc or "Statement entry")[:100],
                 "utr": utr,
                 "raw_note": desc[:200],
+                "date_fallback": date_fallback,
+                "date_raw": date_raw,
             }
         )
     return parsed

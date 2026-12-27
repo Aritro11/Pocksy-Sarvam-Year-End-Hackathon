@@ -94,7 +94,7 @@ def safe_ext(filename: str, content_type: str) -> str:
 def status_class(status: str) -> str:
     if status == "parsed":
         return "ok"
-    if status in {"processing", "skipped_no_key", "rate_limited"}:
+    if status in {"processing", "skipped_no_key", "rate_limited", "needs_confirm"}:
         return "warn"
     if status == "error":
         return "err"
@@ -104,6 +104,7 @@ def status_class(status: str) -> str:
 def status_label(status: str) -> str:
     return {
         "parsed": "Parsed",
+        "needs_confirm": "Confirm",
         "processing": "Parsing…",
         "skipped_no_key": "No key",
         "rate_limited": "Limit hit",
@@ -128,7 +129,7 @@ def topbar(right_html: str = "", *, display_lang: str = "en-IN", next_url: str =
 
 def user_avatar_link(name: str) -> str:
     initial = (name or "U").strip()[:1].upper() or "U"
-    return f'<a href="/onboarding" class="avatar-btn" aria-label="Profile">{e(initial)}</a>'
+    return f'<a href="/settings" class="avatar-btn" aria-label="Profile and data settings">{e(initial)}</a>'
 
 
 def friendly_date(iso: str) -> str:
@@ -159,5 +160,6 @@ def friendly_age(iso: str | None) -> str:
 
 
 def paise_to_input(paise: int) -> str:
+    sign = "-" if paise < 0 else ""
     rupees, rem = divmod(abs(paise), 100)
-    return f"{rupees}.{rem:02d}" if rem else str(rupees)
+    return f"{sign}{rupees}.{rem:02d}" if rem else f"{sign}{rupees}"

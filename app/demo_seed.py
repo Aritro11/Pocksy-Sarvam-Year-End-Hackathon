@@ -51,7 +51,7 @@ def create_demo_profile(conn: sqlite3.Connection, session_token: str) -> str:
             profile_id,
             "Riya Sharma",
             "lump_sum",
-            "Small daily spends add up before the month ends.",
+            "Small daily spends",
             "Keep my spending steady so I end 2027 with a 2-month cushion.",
             "Steady daily pacing toward a 2-month cushion",
             next_inflow,

@@ -7,9 +7,287 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from datetime import date
+
 from app.domain import format_inr
 
 SPENDING_ACCOUNT_TYPES = {"spending", "cash_pocket", "upi_lite_pocket"}
+CASHFLOW_SHAPES = {"fixed_periodic", "irregular", "mixed"}
+SAVING_STYLES = {"spend_cap", "save_first"}
+INFLOW_CADENCES = {"weekly": 7, "biweekly": 14, "monthly": 30}
+
+
+def normalize_cashflow_shape(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    if val in CASHFLOW_SHAPES:
+        return val
+    if val == "irregular":
+        return "irregular"
+    if val == "mixed":
+        return "mixed"
+    return "fixed_periodic"
+
+
+def normalize_saving_style(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    return val if val in SAVING_STYLES else "save_first"
+
+
+def cadence_to_days(cadence: str | None, fallback_days: int = 30) -> int:
+    val = (cadence or "").strip().lower()
+    if val in INFLOW_CADENCES:
+        return INFLOW_CADENCES[val]
+    return max(1, min(365, int(fallback_days or 30)))
+
+
+def compute_suggested_cap_paise(
+    *,
+    bills_paise: int,
+    estimated_discretionary_paise: int,
+    buffer_pct: int = 10,
+) -> int:
+    """Compute a total spending cap = bills + estimated regular spends + buffer%."""
+    base = max(0, int(bills_paise)) + max(0, int(estimated_discretionary_paise))
+    safe_buf = max(0, min(50, int(buffer_pct or 0)))
+    return (base * (100 + safe_buf) + 50) // 100
+
+
+def compute_cap_buffer_status(
+    *,
+    total_cap_paise: int,
+    committed_paise: int,
+    buffer_pct: int = 10,
+) -> dict[str, object]:
+    """Split a total spending cap into base spend + optional cushion buffer zone.
+
+    Example: total_cap=₹11,000, buffer=10% -> base=₹10,000, buffer=₹1,000.
+    """
+    if total_cap_paise <= 0:
+        return {
+            "base_cap_paise": 0,
+            "buffer_total_paise": 0,
+            "buffer_remaining_paise": 0,
+            "zone": "none",
+        }
+    safe_buf = max(0, min(50, int(buffer_pct or 0)))
+    if safe_buf == 0:
+        zone = "over" if committed_paise > total_cap_paise else "ok"
+        return {
+            "base_cap_paise": total_cap_paise,
+            "buffer_total_paise": 0,
+            "buffer_remaining_paise": 0,
+            "zone": zone,
+        }
+    base_cap = (total_cap_paise * 100) // (100 + safe_buf)
+    buffer_total = max(0, total_cap_paise - base_cap)
+    if committed_paise > total_cap_paise:
+        zone = "over"
+        buf_rem = 0
+    elif committed_paise > base_cap:
+        zone = "buffer"
+        buf_rem = max(0, total_cap_paise - committed_paise)
+    else:
+        zone = "ok"
+        buf_rem = buffer_total
+    return {
+        "base_cap_paise": base_cap,
+        "buffer_total_paise": buffer_total,
+        "buffer_remaining_paise": buf_rem,
+        "zone": zone,
+    }
+
+
+def advance_inflow_date(current_iso: str, cadence: str, cycle_days: int = 30) -> str:
+    """Roll next_inflow_date forward by one cadence step."""
+    from datetime import timedelta
+
+    step = cadence_to_days(cadence, cycle_days)
+    try:
+        base = date.fromisoformat(str(current_iso)[:10])
+    except ValueError:
+        base = date.today()
+    today_d = date.today()
+    while base <= today_d:
+        base = base + timedelta(days=step)
+    return base.isoformat()
+
+
+_PRIORITY_RANK = {"must": 0, "want": 1, "someday": 2}
+
+
+def compute_goals_plan(
+    goals: list[dict[str, object]],
+    *,
+    set_aside_paise: int,
+    today_date_iso: str,
+    available_daily_paise: int = 0,
+) -> dict[str, object]:
+    """Compute per-goal pacing, priority ordering, and combined feasibility without double-counting Set aside."""
+    allocated_total = 0
+    enriched: list[dict[str, object]] = []
+    for g in goals:
+        status = str(g.get("status") or "active")
+        saved = max(0, int(g.get("saved_paise") or 0))
+        target = max(0, int(g.get("target_paise") or 0))
+        prio = str(g.get("priority") or "want").lower()
+        if prio not in _PRIORITY_RANK:
+            prio = "want"
+        if status in {"active", "funded", "paused"}:
+            allocated_total += saved
+        gp = compute_goal_feasibility(
+            saved_paise=saved,
+            target_paise=target,
+            target_date_iso=str(g.get("target_date_iso") or "") or None,
+            today_date_iso=today_date_iso,
+        )
+        enriched.append(
+            {
+                **g,
+                "priority": prio,
+                "saved_paise": saved,
+                "target_paise": target,
+                "remaining_paise": int(gp["remaining_paise"]),
+                "percent": int(gp["percent"]),
+                "days_left": gp["days_left"],
+                "required_per_day_paise": gp["required_per_day_paise"],
+                "required_per_week_paise": gp["required_per_week_paise"],
+                "pace_status": str(gp["status"]),
+            }
+        )
+
+    # Sort active goals by priority (must -> want -> someday), then earliest target date.
+    enriched.sort(
+        key=lambda x: (
+            0 if x.get("status") in {"active", "funded"} else (1 if x.get("status") == "paused" else 2),
+            _PRIORITY_RANK.get(str(x.get("priority")), 1),
+            str(x.get("target_date_iso") or "9999-12-31"),
+        )
+    )
+
+    active_committed = [g for g in enriched if g.get("status") == "active" and g.get("priority") != "someday"]
+    total_req_day = sum(int(g["required_per_day_paise"] or 0) for g in active_committed)
+    must_req_day = sum(
+        int(g["required_per_day_paise"] or 0) for g in active_committed if g.get("priority") == "must"
+    )
+    unallocated_set_aside = max(0, max(0, int(set_aside_paise)) - allocated_total)
+    shortfall_day = max(0, total_req_day - max(0, int(available_daily_paise))) if active_committed else 0
+
+    return {
+        "goals": enriched,
+        "active_count": sum(1 for g in enriched if g.get("status") in {"active", "funded"}),
+        "allocated_paise": allocated_total,
+        "unallocated_set_aside_paise": unallocated_set_aside,
+        "total_required_per_day_paise": total_req_day,
+        "must_required_per_day_paise": must_req_day,
+        "shortfall_per_day_paise": shortfall_day,
+    }
+
+
+def suggest_goal_waterfall(amount_paise: int, goals_plan: dict[str, object]) -> list[dict[str, object]]:
+    """Suggest allocating available savings to Must/earliest-deadline active goals first."""
+    left = max(0, int(amount_paise))
+    suggestions: list[dict[str, object]] = []
+    if left <= 0:
+        return suggestions
+    for g in list(goals_plan.get("goals") or []):
+        if left <= 0:
+            break
+        if g.get("status") != "active" or g.get("priority") == "someday":
+            continue
+        rem = int(g.get("remaining_paise") or 0)
+        if rem <= 0:
+            continue
+        alloc = min(left, rem)
+        suggestions.append({"goal_id": str(g["id"]), "name": str(g["name"]), "allocate_paise": alloc})
+        left -= alloc
+    return suggestions
+
+
+def compute_runway_days(*, pool_paise: int, daily_burn_paise: int) -> int | None:
+    """How many days the spendable pool lasts at the given daily burn rate."""
+    if daily_burn_paise <= 0:
+        return None
+    if pool_paise <= 0:
+        return 0
+    return pool_paise // daily_burn_paise
+
+
+def compute_goal_feasibility(
+    *,
+    saved_paise: int,
+    target_paise: int,
+    target_date_iso: str | None,
+    today_date_iso: str,
+) -> dict[str, object]:
+    """Pure arithmetic pacing for hitting a savings goal target on time."""
+    if target_paise <= 0:
+        return {
+            "has_goal": False,
+            "remaining_paise": 0,
+            "percent": 0,
+            "days_left": None,
+            "required_per_day_paise": None,
+            "required_per_week_paise": None,
+            "status": "none",
+        }
+    remaining = max(0, target_paise - max(0, saved_paise))
+    pct = min(100, round((max(0, saved_paise) * 100) / target_paise))
+    if remaining == 0:
+        return {
+            "has_goal": True,
+            "remaining_paise": 0,
+            "percent": 100,
+            "days_left": 0,
+            "required_per_day_paise": 0,
+            "required_per_week_paise": 0,
+            "status": "achieved",
+        }
+    if not target_date_iso:
+        return {
+            "has_goal": True,
+            "remaining_paise": remaining,
+            "percent": pct,
+            "days_left": None,
+            "required_per_day_paise": None,
+            "required_per_week_paise": None,
+            "status": "no_date",
+        }
+    try:
+        t_date = date.fromisoformat(str(target_date_iso)[:10])
+        today_d = date.fromisoformat(str(today_date_iso)[:10])
+    except ValueError:
+        return {
+            "has_goal": True,
+            "remaining_paise": remaining,
+            "percent": pct,
+            "days_left": None,
+            "required_per_day_paise": None,
+            "required_per_week_paise": None,
+            "status": "no_date",
+        }
+    days_left = (t_date - today_d).days
+    if days_left <= 0:
+        return {
+            "has_goal": True,
+            "remaining_paise": remaining,
+            "percent": pct,
+            "days_left": 0,
+            "required_per_day_paise": remaining,
+            "required_per_week_paise": remaining,
+            "status": "overdue",
+        }
+    # Ceiling division so following the daily target actually hits the goal by target_date.
+    req_day = (remaining + days_left - 1) // days_left
+    req_week = min(remaining, req_day * 7)
+    return {
+        "has_goal": True,
+        "remaining_paise": remaining,
+        "percent": pct,
+        "days_left": days_left,
+        "required_per_day_paise": req_day,
+        "required_per_week_paise": req_week,
+        "status": "active",
+    }
 
 
 @dataclass(frozen=True)

@@ -14,17 +14,17 @@ A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** fo
    `(Spending Pool − User-chosen Set aside − Unpaid bills due before next inflow − Net unbilled credit card spends) ÷ days left`.  
    Overspending shows `₹X over` today instead of shifting the baseline; tomorrow adjusts cleanly.
 2. **Real `Buy?` simulation (100% pure arithmetic, zero AI):**  
-   Shows exact impact on `Safe today`, `Tomorrow ≈`, days of daily pace, whether a purchase dips into `Set aside` or reserved bills, and compares `Buy now` vs `Spread over 3 days` vs `After next inflow`.
+   Shows exact impact on `Safe today`, `Tomorrow ≈`, days of daily pace, and whether a purchase dips into `Set aside` or reserved bills.
 3. **Closes the `Worth it?` → Insight → Promise loop:**  
    Tag spends `✓`/`✕` → Pocksy totals what was marked not worth it by category and late-night window (e.g., after 10 PM) → one tap turns a leak into next week's promise with factual progress counts (no streak shaming).
-4. **Adaptive income modes + Pending invoices:**  
-   *Fixed payday*, *Allowance / lump sum*, *Freelance / irregular* (tracks pending invoices **outside** `Safe today` until marked received), and *Mixed*.
+4. **Built for students and fixed-allowance budgets:**  
+   One spending pot, one next-inflow date, unpaid bills held out, and pending invoices kept outside `Safe today` until marked received. Income labels change wording only — all modes use the same even-pace daily calculation.
 5. **11 Indian languages + uniform display language:**  
    Supports English, Hindi, Bengali, Marathi, Tamil, Telugu, Odia, Kannada, Malayalam, Urdu (RTL), and Punjabi. Speak in Hindi or mix English + local language — Pocksy normalizes voice & typed entries into the app's **single selected display language** and stages an editable **Confirm & Save** preview before logging.
-6. **Honest trust & multi-account rules:**  
+6. **Honest trust, corrections & data control:**  
    - `Money accounted for` displays `Pending check` until a real baseline balance check exists.
-   - Strict **12-digit UTR-only auto-deduplication** (asks before merging same-amount, same-day spends like two ₹20 chais).
-   - Self-transfers, credit card bill payments, and UPI Lite top-ups are treated as transfers.
+   - Strict **12-digit UTR-only auto-deduplication** (asks before merging same-amount, same-day spends like two ₹20 chais or equal same-day debit/credit transfers).
+   - Plain non-AI manual entry, inline edit/delete for entries, profile & account management, JSON/CSV export, and full data deletion from `/settings`.
    - Recurring spend detector + inline SVG cumulative pacing chart (`actual` vs `even pace`).
 
 ---

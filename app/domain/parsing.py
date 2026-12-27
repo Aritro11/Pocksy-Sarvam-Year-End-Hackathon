@@ -35,10 +35,36 @@ _DATE_FORMATS = (
     "%d %b '%y, %I:%M %p",      # 19 Dec '26, 10:20 pm
     "%I:%M %p on %d %b %Y",     # 06:25 pm on 12 Dec 2026
     "%d %B %Y, %I:%M %p",
+    "%d %b %Y %I:%M %p",
+    "%d %b %Y %H:%M",
+    "%d %b %Y",                 # 01 Dec 2026
+    "%d %b %y",                 # 01 Dec 26
+    "%d-%b-%Y %H:%M:%S",
+    "%d-%b-%Y %H:%M",
+    "%d-%b-%Y",                 # 01-Dec-2026
+    "%d-%b-%y",                 # 01-Dec-26
+    "%d %B %Y",                 # 01 December 2026
+    "%d %B %y",
+    "%d-%B-%Y",
+    "%d-%B-%y",
     "%d-%m-%Y %H:%M:%S",
-    "%d-%m-%Y",
-    "%d/%m/%Y",
+    "%d-%m-%Y %H:%M",
+    "%d-%m-%Y",                 # 01-12-2026
+    "%d-%m-%y %H:%M:%S",
+    "%d-%m-%y %H:%M",
+    "%d-%m-%y",                 # 01-12-26
+    "%d/%m/%Y %H:%M:%S",
+    "%d/%m/%Y %H:%M",
+    "%d/%m/%Y",                 # 01/12/2026
+    "%d/%m/%y %H:%M:%S",
+    "%d/%m/%y %H:%M",
+    "%d/%m/%y",                 # 01/12/26
+    "%Y-%m-%dT%H:%M:%S.%f",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
     "%Y-%m-%d",
+    "%Y/%m/%d",
 )
 
 
@@ -103,19 +129,27 @@ def normalize_status(raw: str | None) -> str:
     return "unknown"
 
 
+def parse_receipt_datetime_checked(raw: str | None, *, fallback_date_iso: str) -> tuple[str, bool]:
+    """Convert observed receipt/bank date strings into (YYYY-MM-DD, used_fallback)."""
+    if not raw or not str(raw).strip():
+        return (fallback_date_iso, True)
+    cleaned = re.sub(r"\s+", " ", str(raw).strip())
+    cleaned = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", cleaned, flags=re.IGNORECASE)
+    cleaned_upper = re.sub(r"\b(am|pm)\b", lambda m: m.group(1).upper(), cleaned, flags=re.IGNORECASE)
+    # Strip trailing timezone Z or +05:30 on ISO timestamps
+    iso_clean = re.sub(r"(Z|[+-]\d{2}:?\d{2})$", "", cleaned_upper).strip()
+    for candidate in (cleaned_upper, iso_clean):
+        for fmt in _DATE_FORMATS:
+            try:
+                return (datetime.strptime(candidate, fmt).date().isoformat(), False)
+            except ValueError:
+                continue
+    return (fallback_date_iso, True)
+
+
 def parse_receipt_datetime(raw: str | None, *, fallback_date_iso: str) -> str:
     """Convert observed receipt date strings into YYYY-MM-DD."""
-    if not raw:
-        return fallback_date_iso
-    cleaned = re.sub(r"\s+", " ", raw.strip())
-    # Normalize lowercase am/pm so strptime handles it uniformly
-    cleaned_upper = re.sub(r"\b(am|pm)\b", lambda m: m.group(1).upper(), cleaned, flags=re.IGNORECASE)
-    for fmt in _DATE_FORMATS:
-        try:
-            return datetime.strptime(cleaned_upper, fmt).date().isoformat()
-        except ValueError:
-            continue
-    return fallback_date_iso
+    return parse_receipt_datetime_checked(raw, fallback_date_iso=fallback_date_iso)[0]
 
 
 def extract_time_hhmm(raw: str | None) -> str | None:

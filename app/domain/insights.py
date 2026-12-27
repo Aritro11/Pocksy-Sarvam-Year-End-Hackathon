@@ -29,6 +29,7 @@ class TxFact:
     worth_it: str | None = None
     tx_time_hhmm: str | None = None
     account_type: str = "spending"
+    is_one_off: bool = False
 
 
 def _normalize_merchant(payee: str) -> str:
@@ -58,16 +59,25 @@ def compute_category_totals(txs: list[TxFact], *, since_iso: str | None = None) 
         totals[cat] += t.amount_paise
         counts[cat] += 1
     grand = sum(totals.values())
+    ordered = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
+    shares: dict[str, int] = {}
+    if grand > 0 and ordered:
+        exact = [(cat, (amt * 100) / grand) for cat, amt in ordered]
+        floors = {cat: int(val) for cat, val in exact}
+        remainder = 100 - sum(floors.values())
+        by_frac = sorted(exact, key=lambda kv: kv[1] - int(kv[1]), reverse=True)
+        for cat, _ in by_frac[: max(0, remainder)]:
+            floors[cat] += 1
+        shares = floors
     rows = [
         {
             "category": cat,
             "total_paise": amt,
             "count": counts[cat],
-            "share_pct": (amt * 100 // grand) if grand > 0 else 0,
+            "share_pct": shares.get(cat, 0),
         }
-        for cat, amt in totals.items()
+        for cat, amt in ordered
     ]
-    rows.sort(key=lambda r: r["total_paise"], reverse=True)
     return rows
 
 
@@ -294,6 +304,199 @@ def compute_pacing_series(
     }
 
 
+def evaluate_structured_promise(
+    promise: dict[str, Any],
+    txs: list[TxFact],
+    *,
+    today_date_iso: str,
+    cycle_start_iso: str,
+    saved_period_paise: int = 0,
+    cap_active: bool = False,
+    is_good_cycle: bool | None = None,
+    remaining_today_paise: int = 0,
+) -> dict[str, Any]:
+    """Evaluate a structured promise rule (5 types) with exact paise math.
+
+    Transactions marked is_one_off=True are excluded from habit counts/caps here
+    (they still deduct from real cash balance and total cycle cap).
+    """
+    import json as _json
+
+    rule_type = str(promise.get("rule_type") or "custom_habit").strip().lower()
+    period = str(promise.get("period") or "week").strip().lower()
+    if period == "cycle":
+        since_iso = cycle_start_iso
+    elif period == "month":
+        since_iso = f"{today_date_iso[:7]}-01"
+    else:
+        since_iso = str(promise.get("week_start_iso") or today_date_iso)
+
+    eligible = [
+        t for t in txs
+        if t.kind == "expense"
+        and t.direction == "debit"
+        and since_iso <= t.date_iso <= today_date_iso
+        and not t.is_one_off
+    ]
+    cat_target = str(promise.get("category") or "").strip().lower()
+    limit_paise = max(0, int(promise.get("limit_paise") or 0))
+    max_count = max(0, int(promise.get("max_count") or 0))
+    next_target = promise.get("next_period_target")
+    next_target_i = int(next_target) if next_target is not None and str(next_target).strip() != "" else None
+    retry_count = max(0, int(promise.get("retry_count") or 0))
+
+    raw_checkins = promise.get("check_ins_json") or "[]"
+    try:
+        check_ins = list(_json.loads(raw_checkins)) if isinstance(raw_checkins, str) else list(raw_checkins)
+    except (ValueError, TypeError):
+        check_ins = []
+
+    used_paise = 0
+    used_count = 0
+    pct = 0
+    status = "on_track"
+    summary = ""
+
+    if rule_type == "category_cap" and limit_paise > 0:
+        matched = [
+            t for t in eligible
+            if not cat_target
+            or (cat_target == "late_night" and _is_late_night(t))
+            or cat_target in (t.category or "").lower()
+            or cat_target in (t.payee or "").lower()
+        ]
+        used_paise = sum(t.amount_paise for t in matched)
+        used_count = len(matched)
+        pct = min(999, round((used_paise * 100) / limit_paise))
+        if used_paise > limit_paise:
+            status = "crossed"
+            summary = f"{format_inr(used_paise)} / {format_inr(limit_paise)} ({format_inr(used_paise - limit_paise)} over)"
+        elif pct >= 80:
+            status = "near"
+            summary = f"{format_inr(used_paise)} / {format_inr(limit_paise)} ({format_inr(limit_paise - used_paise)} left)"
+        else:
+            status = "on_track"
+            summary = f"{format_inr(used_paise)} / {format_inr(limit_paise)} since {since_iso[5:]}"
+
+    elif rule_type == "count_cap" and max_count > 0:
+        matched = [
+            t for t in eligible
+            if not cat_target
+            or (cat_target == "late_night" and _is_late_night(t))
+            or cat_target in (t.category or "").lower()
+            or cat_target in (t.payee or "").lower()
+        ]
+        used_count = len(matched)
+        used_paise = sum(t.amount_paise for t in matched)
+        pct = min(999, round((used_count * 100) / max_count))
+        taper_txt = f" (next: {next_target_i})" if next_target_i is not None else ""
+        if used_count > max_count:
+            status = "crossed"
+            summary = f"{used_count} / {max_count} used — {used_count - max_count} over{taper_txt}"
+        elif used_count == max_count:
+            status = "near"
+            summary = f"{used_count} / {max_count} used — limit reached{taper_txt}"
+        elif used_count == max_count - 1:
+            status = "near"
+            summary = f"{used_count} / {max_count} used — 1 left{taper_txt}"
+        else:
+            status = "on_track"
+            summary = f"{used_count} / {max_count} used since {since_iso[5:]}{taper_txt}"
+
+    elif rule_type == "budget_adherence":
+        if cap_active and is_good_cycle is not None:
+            status = "on_track" if is_good_cycle else "crossed"
+            pct = 100 if is_good_cycle else 110
+            summary = "Under spending limit" if is_good_cycle else "Over spending limit"
+        else:
+            status = "on_track" if remaining_today_paise >= 0 else "crossed"
+            pct = 100 if remaining_today_paise >= 0 else 110
+            summary = "Inside Safe today" if remaining_today_paise >= 0 else f"{format_inr(abs(remaining_today_paise))} over today"
+
+    elif rule_type == "savings_target" and limit_paise > 0:
+        used_paise = max(0, saved_period_paise)
+        pct = min(100, round((used_paise * 100) / limit_paise))
+        if used_paise >= limit_paise:
+            status = "met"
+            summary = f"{format_inr(used_paise)} / {format_inr(limit_paise)} saved (target met)"
+        else:
+            status = "on_track"
+            summary = f"{format_inr(used_paise)} / {format_inr(limit_paise)} saved ({format_inr(limit_paise - used_paise)} to go)"
+
+    else:
+        done_today = today_date_iso in check_ins
+        used_count = len([d for d in check_ins if d >= since_iso])
+        summary = f"{used_count} check-in{'s' if used_count != 1 else ''} since {since_iso[5:]}" + (" · Done today" if done_today else "")
+        pct = min(100, used_count * 20)
+        status = "on_track"
+
+    # Balanced taper policy: step down when kept; 1 retry week before suggesting Ease when missed.
+    taper_mode = "none"
+    if rule_type == "count_cap" and max_count > 0:
+        if status in {"on_track", "near", "met"} and next_target_i is not None and next_target_i < max_count:
+            taper_mode = "step_down"
+        elif status == "crossed" and retry_count == 0:
+            taper_mode = "retry_first"
+        elif status == "crossed" and retry_count >= 1:
+            taper_mode = "allow_ease"
+
+    return {
+        "rule_type": rule_type,
+        "period": period,
+        "used_paise": used_paise,
+        "limit_paise": limit_paise,
+        "used_count": used_count,
+        "max_count": max_count,
+        "next_period_target": next_target_i,
+        "pct": pct,
+        "status": status,
+        "summary": summary,
+        "taper_mode": taper_mode,
+        "done_today": today_date_iso in check_ins,
+    }
+
+
+def compute_rolling_consistency(
+    txs: list[TxFact],
+    *,
+    snapshots: list[dict[str, Any]],
+    today_date_iso: str,
+    window_days: int = 7,
+) -> dict[str, Any]:
+    """Rolling non-shaming consistency score across recent logged days + transparent one-off count."""
+    spent_by_day: dict[str, int] = defaultdict(int)
+    month_prefix = today_date_iso[:7]
+    one_offs_count = 0
+    one_offs_paise = 0
+
+    for t in txs:
+        if t.kind != "expense" or t.direction != "debit":
+            continue
+        if t.date_iso.startswith(month_prefix) and t.is_one_off:
+            one_offs_count += 1
+            one_offs_paise += t.amount_paise
+        spent_by_day[t.date_iso] += t.amount_paise
+
+    recent_snaps = sorted(
+        [s for s in snapshots if str(s.get("date_iso") or "") <= today_date_iso],
+        key=lambda s: str(s["date_iso"]),
+        reverse=True,
+    )[: max(1, window_days)]
+    days_tracked = len(recent_snaps)
+    days_in_pace = sum(
+        1 for s in recent_snaps
+        if spent_by_day.get(str(s["date_iso"]), 0) <= int(s.get("opening_allowed_paise") or 0)
+    )
+    return {
+        "days_tracked": days_tracked,
+        "days_in_pace": days_in_pace,
+        "window_days": window_days,
+        "label": f"{days_in_pace} of {days_tracked} days inside pace" if days_tracked > 0 else "No pacing history yet",
+        "one_offs_month_count": one_offs_count,
+        "one_offs_month_paise": one_offs_paise,
+    }
+
+
 def compute_promise_progress(promise_text: str, week_start_iso: str, txs: list[TxFact]) -> str:
     """Count factual matching expenses since week_start_iso without judgment."""
     try:
@@ -344,28 +547,49 @@ def check_statement_reconciliation(
     }
 
 
-def income_pattern_label_and_note(income_pattern: str, *, set_aside_paise: int, opening_allowed_paise: int) -> dict[str, str]:
-    """Return neutral UI framing tailored to the user's onboarding income pattern."""
+def income_pattern_label_and_note(
+    income_pattern: str,
+    *,
+    set_aside_paise: int,
+    opening_allowed_paise: int,
+    cashflow_shape: str | None = None,
+    saving_style: str | None = None,
+    target_runway_days: int = 45,
+    cycle_cap_paise: int = 0,
+    floor_amount_paise: int = 0,
+) -> dict[str, str]:
+    """Return factual UI framing reflecting the active cashflow engine and saving style."""
+    shape = cashflow_shape or (
+        "irregular" if income_pattern == "irregular" else ("mixed" if income_pattern == "mixed" else "fixed_periodic")
+    )
+    style = saving_style or "save_first"
+    style_lbl = "Spending limit" if style == "spend_cap" else "Save first"
     buffer_days = (set_aside_paise // opening_allowed_paise) if (opening_allowed_paise and opening_allowed_paise > 0) else 0
-    if income_pattern == "fixed_date":
+
+    if shape == "irregular":
+        buf = f" Set aside covers ~{buffer_days}d." if buffer_days > 0 else ""
+        if style == "spend_cap" and cycle_cap_paise > 0:
+            note = f"Tracks total spend against your {format_inr(cycle_cap_paise)} limit and shows how many days cash lasts.{buf}"
+        else:
+            note = f"Spreads spendable cash over {max(1, target_runway_days)} days. Pending invoices stay out.{buf}"
+        return {"label": f"Irregular · {style_lbl}", "note": note}
+
+    if shape == "mixed":
+        floor_txt = f" Base income {format_inr(floor_amount_paise)}." if floor_amount_paise > 0 else ""
+        note = (
+            f"Uses cash on hand and your base income.{floor_txt} "
+            "Extra income asks how much to save first."
+        )
+        return {"label": f"Mixed · {style_lbl}", "note": note}
+
+    if style == "spend_cap" and cycle_cap_paise > 0:
         return {
-            "label": "Fixed payday mode",
-            "note": "Cycle runs to your next payday with committed bills held out first.",
-        }
-    if income_pattern == "lump_sum":
-        return {
-            "label": "Allowance mode",
-            "note": "Paces a lump sum evenly across days remaining — compare weekend vs weekday spend in Insights.",
-        }
-    if income_pattern == "irregular":
-        buf = f"Set aside covers ~{buffer_days}d at current pace." if buffer_days > 0 else "Add to Set aside when money arrives."
-        return {
-            "label": "Freelance mode",
-            "note": f"Confirmed income only — pending invoices stay excluded. {buf}",
+            "label": "Fixed · Limit",
+            "note": f"Tracks total spending (including bills) against your {format_inr(cycle_cap_paise)} limit.",
         }
     return {
-        "label": "Mixed income mode",
-        "note": "Pools confirmed credits across accounts and excludes Set aside and unpaid bills.",
+        "label": "Fixed · Save first",
+        "note": "Keeps Set aside and bills separate, then splits the rest by day.",
     }
 
 

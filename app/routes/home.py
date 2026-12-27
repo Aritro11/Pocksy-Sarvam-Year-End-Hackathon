@@ -17,22 +17,29 @@ from app.db import (
     _days_until_with_status,
     _now_iso,
     consume_sarvam_quota,
+    get_active_dismissals,
     get_active_display_lang,
+    get_agent_settings,
     get_conn,
     get_money_accounted_for,
+    get_monthly_savings_summary,
     get_or_lock_today_snapshot,
     get_skipped_total_paise,
     get_yesterday_leftover,
     load_tx_facts,
     recalculate_today_snapshot,
+    record_savings_lock,
+    snooze_proactive_rule,
     today_iso,
 )
 from app.domain import format_inr, parse_inr_to_paise
 from app.domain.insights import (
     build_spoken_daily_brief,
     compute_worth_it_summary,
+    evaluate_structured_promise,
     income_pattern_label_and_note,
 )
+from app.domain.proactive import evaluate_proactive_cards, get_frequent_spend_chips
 from app.i18n import get_lang_spec, get_ui_strings
 from app.routes.common import client_ip, friendly_date, get_session_profile, paise_to_input, sarvam_configured, topbar, user_avatar_link
 from app.sarvam_client import synthesize_speech_bulbul
@@ -53,9 +60,10 @@ def _render_grouped_reviews(
     dupes = [t for t in review_txs if t["needs_review_reason"] == "possible_duplicate"]
     self_txs = [t for t in review_txs if t["needs_review_reason"] == "possible_self_transfer"]
     low_cat = [t for t in review_txs if t["needs_review_reason"] == "low_confidence_category"]
+    date_checks = [t for t in review_txs if t["needs_review_reason"] == "check_date"]
     inflows = [t for t in review_txs if t["needs_review_reason"] == "confirm_income_save_first"]
 
-    total = len(new_accts) + len(dupes) + len(self_txs) + len(low_cat) + len(inflows)
+    total = len(new_accts) + len(dupes) + len(self_txs) + len(low_cat) + len(date_checks) + len(inflows)
     if total == 0:
         return ""
 
@@ -108,7 +116,7 @@ def _render_grouped_reviews(
                 </div>"""
             )
 
-    tx_checks = dupes + self_txs + low_cat
+    tx_checks = dupes + self_txs + low_cat + date_checks
     if tx_checks:
         parts.append(f'<div class="sub-group-label"><span>Checks</span><span>{len(tx_checks)}</span></div>')
         for t in tx_checks:
@@ -147,6 +155,19 @@ def _render_grouped_reviews(
                       </div>
                     </div>"""
                 )
+            elif reason == "check_date":
+                parts.append(
+                    f"""<div class="open-row">
+                      <div class="open-row-top"><span><strong>{e(t['payee'])}</strong> ({e(amt)})</span><span class="micro">Check date</span></div>
+                      <div class="micro" style="margin-bottom:8px;">Date could not be read; logged on {e(friendly_date(str(t['date_iso'])))}.</div>
+                      <div class="chip-row">
+                        <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
+                          <input type="hidden" name="action" value="keep_date">
+                          <button type="submit" class="btn-chip primary">Keep date</button>
+                        </form>
+                      </div>
+                    </div>"""
+                )
             elif reason == "low_confidence_category":
                 parts.append(
                     f"""<div class="open-row">
@@ -174,12 +195,12 @@ def _render_grouped_reviews(
                     </div>"""
                 )
 
-    return f'<section><div class="section-head"><div class="section-title-wrap"><span class="section-index">01</span><h2 class="section-title">{e(ui["needs_review"])}</h2></div><span class="pill warn">{total} open</span></div><div class="group-card">{"".join(parts[1:])}</div></section>'
+    return f'<section><div class="section-head"><h2 class="section-title">{e(ui["needs_review"])}</h2><span class="pill warn">{total} open</span></div><div class="group-card">{"".join(parts[1:])}</div></section>'
 
 
 def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] | None = None) -> str:
     if not txs:
-        return '<div class="empty">No transactions recorded yet. Select the plus button below to add a receipt, voice note, or statement.</div>'
+        return '<div class="empty">No entries yet. Tap + below to add one.</div>'
     acct_lookup = accounts_map or {}
     groups: OrderedDict[str, list[Any]] = OrderedDict()
     for t in txs:
@@ -196,7 +217,7 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
         items_html = ""
         for t in rows:
             is_credit = t["direction"] == "credit"
-            is_neutral = t["kind"] in {"transfer", "card_payment", "pocket_topup"}
+            is_neutral = t["kind"] in {"transfer", "card_payment", "pocket_topup", "bill_payment"}
             amt_str = (
                 f"+{format_inr(int(t['amount_paise']))}"
                 if (is_credit and not is_neutral)
@@ -205,11 +226,13 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
             amt_cls = "ledger-amt muted" if is_neutral else ("ledger-amt credit" if is_credit else "ledger-amt")
             acct_name = acct_lookup.get(str(t["account_id"] or ""), "")
             kind_label = (
-                "Self-transfer"
+                "Transfer"
                 if t["kind"] == "transfer"
-                else "Card bill payment"
+                else "Card payment"
                 if t["kind"] == "card_payment"
-                else "Wallet top-up"
+                else "Bill"
+                if t["kind"] == "bill_payment"
+                else "Top-up"
                 if t["kind"] == "pocket_topup"
                 else str(t["category"])
             )
@@ -217,7 +240,7 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
             meta_txt = ", ".join(p for p in (kind_label, short_acct) if p)
 
             status_html = (
-                '<div class="ledger-status verified"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>UTR</div>'
+                '<div class="ledger-status verified"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Matched</div>'
                 if t["utr"]
                 else f'<div class="ledger-status">{e(str(t["source"]).capitalize())}</div>'
             )
@@ -230,13 +253,13 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
             )
             items_html += f"""
             <div class="ledger-row">
-              <div class="ledger-left">
+              <a href="/transactions/{e(t['id'])}/edit" class="ledger-left ledger-edit-link" aria-label="Edit {e(t['payee'])}">
                 {avatar_html}
                 <div class="ledger-mid">
                   <div class="ledger-title">{e(t['payee'])}</div>
                   <div class="ledger-meta">{e(meta_txt)}</div>
                 </div>
-              </div>
+              </a>
               <div class="ledger-right">
                 <div class="{amt_cls}">{e(amt_str)}</div>
                 {status_html}
@@ -268,6 +291,7 @@ async def home(
         spec = get_lang_spec(lang)
         snap = get_or_lock_today_snapshot(conn, profile)
         accounted = get_money_accounted_for(conn, profile)
+        monthly_savings = get_monthly_savings_summary(conn, profile)
         yesterday_leftover = get_yesterday_leftover(conn, profile, snap)
         skipped_total = get_skipped_total_paise(conn, str(profile["id"]))
         due_waits = conn.execute(
@@ -298,6 +322,15 @@ async def home(
             "SELECT COUNT(*) AS c FROM pending_invoices WHERE profile_id = ? AND status = 'pending'",
             (profile["id"],),
         ).fetchone()["c"]
+        bill_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM recurring_bills WHERE profile_id = ?",
+                (profile["id"],),
+            ).fetchall()
+        ]
+        pip_settings = get_agent_settings(conn, str(profile["id"]))
+        dismissals = get_active_dismissals(conn, str(profile["id"]), today_iso())
         facts = load_tx_facts(conn, str(profile["id"]))
 
     view = snap["view"]
@@ -306,23 +339,16 @@ async def home(
     )
     kicker_txt = ui["over_today"] if view.is_over else ui["safe_today"]
     day_word = "day" if view.days_remaining == 1 else "days"
-    sub_txt = f"{view.days_remaining} {day_word} left until next inflow. Tomorrow projects {format_inr(view.tomorrow_preview_paise)}."
+    if snap["cashflow_shape"] == "irregular":
+        r_txt = f"Lasts ~{snap['runway_days']}d at this pace." if snap["runway_days"] is not None else f"{view.days_remaining}-day target."
+        sub_txt = f"{r_txt} Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+    else:
+        sub_txt = f"{view.days_remaining} {day_word} left. Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
     # Plain-English breakdown matching start-of-day math dynamically
     start_bal = snap["spending_balance_paise"] + view.spent_today_paise
-    calc_parts = [format_inr(start_bal)]
-    if snap["set_aside_paise"] > 0:
-        calc_parts.append(f"− {format_inr(snap['set_aside_paise'])} set aside")
-    if snap["committed_bills_paise"] > 0:
-        calc_parts.append(f"− {format_inr(snap['committed_bills_paise'])} bills")
-    if snap["unbilled_cc_paise"] > 0:
-        calc_parts.append(f"− {format_inr(snap['unbilled_cc_paise'])} card")
     pool_start_val = view.pool_paise + view.spent_today_paise
-    calc_line = (
-        f"{' '.join(calc_parts)} = {format_inr(pool_start_val)} ÷ {view.days_remaining} {day_word} "
-        f"= {format_inr(view.opening_allowed_paise)}, minus {format_inr(view.spent_today_paise)} spent"
-    )
     oldest = snap["oldest_balance_age_days"]
-    oldest_txt = f"Oldest check {oldest} days ago" if oldest is not None else ui["pending_check"]
+    oldest_txt = f"Checked {oldest}d ago" if oldest is not None else ui["pending_check"]
     spending_count = sum(
         1 for a in accounts
         if str(a["account_type"]) in {"spending", "cash_pocket", "upi_lite_pocket"} and not int(a["needs_classification"])
@@ -335,6 +361,11 @@ async def home(
         str(profile["income_pattern"]),
         set_aside_paise=snap["set_aside_paise"],
         opening_allowed_paise=view.opening_allowed_paise,
+        cashflow_shape=str(snap["cashflow_shape"]),
+        saving_style=str(snap["saving_style"]),
+        target_runway_days=int(snap["target_runway_days"]),
+        cycle_cap_paise=int(snap["cycle_cap_paise"]),
+        floor_amount_paise=int(snap["floor_amount_paise"]),
     )
     goal_summary = str(profile["resolution_goal_summary"] or profile["resolution_text"] or "").strip()
 
@@ -352,7 +383,7 @@ async def home(
 
     notice = ""
     if msg == "demo_ready":
-        notice = '<div class="toast"><span>Sample demo loaded with SBI, UPI Lite, Slice Card, upcoming bills, and late-night orders.</span></div>'
+        notice = '<div class="toast"><span>Demo data loaded. Explore freely or tap My data to start fresh.</span></div>'
     elif msg == "saved":
         undo_btn = (
             f'<form class="inline" action="/transactions/{e(undo_tx)}/undo" method="post">'
@@ -362,9 +393,11 @@ async def home(
         )
         delta_txt = f"Saved {e(logged_amt)}. " if logged_amt else "Saved. "
         rem_txt = f"{format_inr(abs(view.remaining_today_paise))} over" if view.is_over else f"{format_inr(view.remaining_today_paise)} left"
-        notice = f'<div class="toast"><span>{delta_txt}Today {e(rem_txt)}, tomorrow projects {e(format_inr(view.tomorrow_preview_paise))}.</span>{undo_btn}</div>'
+        notice = f'<div class="toast"><span>{delta_txt}Today {e(rem_txt)}, tomorrow ~{e(format_inr(view.tomorrow_preview_paise))}.</span>{undo_btn}</div>'
     elif msg == "undone":
         notice = '<div class="toast"><span>Entry removed.</span></div>'
+    elif msg == "undone_multi":
+        notice = '<div class="toast"><span>Entries removed.</span></div>'
     elif msg == "swept":
         undo_sw_btn = (
             f'<form class="inline" action="/goal/sweep/{e(undo_sweep)}/undo" method="post">'
@@ -379,20 +412,27 @@ async def home(
     target_date_str = str(profile["set_aside_target_date"] or "").strip() if "set_aside_target_date" in profile.keys() else ""
     aside_sub_html = e(ui["set_aside_sub"])
     goal_progress_html = ""
+    goal_pacing = snap["goal_pacing"]
     if target_paise > 0:
-        pct_goal = min(100, round((snap["set_aside_paise"] * 100) / target_paise))
+        pct_goal = int(goal_pacing["percent"])
         date_html = f'<span class="goal-date-chip" style="white-space:nowrap;">by {e(friendly_date(target_date_str))}</span>' if target_date_str else ""
         aside_sub_html = f"<span>{e(format_inr(snap['set_aside_paise']))} of {e(format_inr(target_paise))}</span> {date_html}"
+        pace_line = ""
+        if goal_pacing["status"] == "active" and goal_pacing["required_per_day_paise"]:
+            pace_line = f'<div class="micro" style="margin-top:4px;">Need {e(format_inr(int(goal_pacing["required_per_day_paise"])))}/day · {e(format_inr(int(goal_pacing["required_per_week_paise"])))}/wk</div>'
+        elif goal_pacing["status"] == "achieved":
+            pace_line = '<div class="micro" style="margin-top:4px;color:var(--green-700);">Goal reached</div>'
         goal_progress_html = (
             f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar pos" style="width:{pct_goal}%"></div></div>'
+            f'{pace_line}'
         )
 
-    pool_bits = [f"Across {spending_count} spending accounts"]
+    pool_bits = [f"{spending_count} spending accounts"]
     if bills_paise > 0:
-        pool_bits.append(f"{format_inr(bills_paise)} bills held")
+        pool_bits.append(f"{format_inr(bills_paise)} bills")
     if unbilled_cc > 0:
-        pool_bits.append(f"{format_inr(unbilled_cc)} card unbilled")
-    pool_sub = ", ".join(pool_bits)
+        pool_bits.append(f"{format_inr(unbilled_cc)} card dues")
+    pool_sub = " · ".join(pool_bits)
 
     pool_spent_hint = (
         f'<div class="micro" style="margin-top:3px;font-size:10.5px;opacity:0.86;">After {e(format_inr(view.spent_today_paise))} spent today</div>'
@@ -412,11 +452,89 @@ async def home(
         else ""
     )
 
+    promise_sub = ui["this_week_promise"]
+    pe = None
+    if promise:
+        pe = evaluate_structured_promise(
+            dict(promise),
+            facts,
+            today_date_iso=today_iso(),
+            cycle_start_iso=str(snap["cycle_start_iso"]),
+            saved_period_paise=int(monthly_savings["total_saved_month_paise"]),
+            cap_active=bool(snap["cap_active"]),
+            is_good_cycle=snap["is_good_cycle"],
+            remaining_today_paise=int(view.remaining_today_paise),
+        )
+        if pe["summary"]:
+            promise_sub = str(pe["summary"])
+
+    proactive = evaluate_proactive_cards(
+        snap=snap,
+        txs=facts,
+        bills=bill_rows,
+        active_promise=dict(promise) if promise else None,
+        promise_eval=pe,
+        accounted=accounted,
+        main_problem=str(profile["main_problem"] or ""),
+        today_date_iso=today_iso(),
+        dismissals=dismissals,
+        enabled=bool(pip_settings.get("proactive_enabled", True)),
+    )
+    proactive_html = ""
+    if proactive["top"]:
+        tc = proactive["top"]
+        more_list = list(proactive["more"])
+        more_html = ""
+        if more_list:
+            more_items = "".join(
+                f'<div style="padding-top:6px;border-top:1px solid var(--border);margin-top:6px;">'
+                f'<div style="font-size:12.5px;font-weight:600;">{e(m["title"])}</div>'
+                f'<div class="micro">{e(m["body"])} <a href="{e(m["cta_href"])}" class="link-subtle">{e(m["cta_label"])}</a></div>'
+                f'</div>'
+                for m in more_list
+            )
+            more_html = f'<details style="margin-top:8px;"><summary class="micro">{len(more_list)} more</summary>{more_items}</details>'
+        card_cls = "warn-callout" if tc["tone"] == "warn" else "group-card pad"
+        proactive_html = (
+            f'<div class="{card_cls}" style="margin-top:10px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">'
+            f'<div style="min-width:0;flex:1;">'
+            f'<div style="font-size:13.5px;font-weight:600;color:var(--tx);">{e(tc["title"])}</div>'
+            f'<div class="micro" style="margin-top:2px;">{e(tc["body"])}</div>'
+            f'</div>'
+            f'</div>'
+            f'<div class="chip-row" style="margin-top:8px;">'
+            f'<a href="{e(tc["cta_href"])}" class="btn-chip primary" style="text-decoration:none;">{e(tc["cta_label"])}</a>'
+            f'<form class="inline" action="/proactive/snooze" method="post">'
+            f'<input type="hidden" name="rule_key" value="{e(tc["rule_key"])}">'
+            f'<input type="hidden" name="entity_id" value="{e(tc["entity_id"])}">'
+            f'<button type="submit" class="btn-chip">Snooze 7d</button>'
+            f'</form>'
+            f'</div>'
+            f'{more_html}'
+            f'</div>'
+        )
+
+    freq_chips = get_frequent_spend_chips(facts, limit=4)
+    freq_chips_html = ""
+    if freq_chips:
+        c_btns = "".join(
+            f'<form class="inline" action="/capture/manual" method="post">'
+            f'<input type="hidden" name="amount" value="{e(fc["amount_input"])}">'
+            f'<input type="hidden" name="payee" value="{e(fc["payee"])}">'
+            f'<input type="hidden" name="direction" value="debit">'
+            f'<input type="hidden" name="category" value="{e(fc["category"])}">'
+            f'<input type="hidden" name="date_iso" value="{e(today_iso())}">'
+            f'<button type="submit" class="btn-chip">+ {e(fc["payee"])} {e(fc["amount_label"])}</button>'
+            f'</form>'
+            for fc in freq_chips
+        )
+        freq_chips_html = f'<div style="margin-top:10px;"><div class="mono-label" style="margin-bottom:6px;">Quick add</div><div class="chip-row">{c_btns}</div></div>'
     promise_row = (
         f'<a href="/review?tab=promise" class="strip-link">'
         f'<span style="width:32px;height:32px;border-radius:50%;background:var(--green-50);border:1px solid var(--green-200);color:var(--green-700);display:grid;place-items:center;flex-shrink:0;">{SPARKLE_SVG}</span>'
         f'<div class="strip-body"><div class="strip-title">{e(promise["text"])}</div>'
-        f'<div class="strip-sub">{e(ui["this_week_promise"])}</div></div>'
+        f'<div class="strip-sub">{e(promise_sub)}</div></div>'
         f'<span class="strip-action">Open</span></a>'
         if promise
         else ""
@@ -451,6 +569,7 @@ async def home(
     audio_js = """
     <script>
     (function() {
+      try { sessionStorage.removeItem('pocksy_onb_draft_v1'); } catch (_e) {}
       const calcBtn = document.getElementById('calcToggleBtn');
       const calcSheet = document.getElementById('calcSheet');
       if (calcBtn && calcSheet) {
@@ -495,7 +614,7 @@ async def home(
         <div class="warn-callout" style="margin-bottom:12px;">
           <div style="font-weight:600;margin-bottom:8px;">Has your money arrived? Until you tell me, I'm spreading this over {cyc} days.</div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <a href="/capture?tab=income" class="btn-chip primary" style="text-decoration:none;">Add money received</a>
+            <a href="/capture?tab=income" class="btn-chip primary" style="text-decoration:none;">Log income</a>
             <form action="/profile/inflow-date" method="post" style="display:flex;gap:6px;align-items:center;">
               <input name="next_inflow_date" type="date" value="{e(str(profile['next_inflow_date']))}" aria-label="Change date" style="height:32px;padding:0 8px;width:auto;" required>
               <button type="submit" class="btn-chip">Change date</button>
@@ -552,13 +671,103 @@ async def home(
         else ""
     )
     meta_strip_html = (
-        f'<div class="meta-strip">{savings_note}{skipped_note}</div>'
+        f'<div class="meta-strip" style="margin:8px 0;padding:8px 12px;background:var(--sf-white);border:1px solid var(--border);border-radius:12px;">{savings_note}{skipped_note}</div>'
         if (savings_note or skipped_note)
         else ""
     )
 
+    sw_m = int(monthly_savings["swept_month_paise"])
+    lk_m = int(monthly_savings["locked_month_paise"])
+    tot_m = int(monthly_savings["total_saved_month_paise"])
+    sa_m = int(monthly_savings["set_aside_paise"])
+    av_m = int(monthly_savings["skipped_month_paise"])
+    saved_sub_parts = []
+    if lk_m > 0:
+        saved_sub_parts.append(f"{format_inr(lk_m)} set aside")
+    if sw_m > 0:
+        saved_sub_parts.append(f"{format_inr(sw_m)} leftover")
+    saved_sub_parts.append(f"{format_inr(sa_m)} total saved")
+    if av_m > 0:
+        saved_sub_parts.append(f"{format_inr(av_m)} skipped in Buy?")
+    saved_month_row = (
+        f'<a href="/review?tab=bills" class="strip-link">'
+        f'<span class="saved-dot-ico" aria-hidden="true">₹</span>'
+        f'<div class="strip-body">'
+        f'<div class="strip-title">Saved in {e(monthly_savings["month_label"])}: {e(format_inr(tot_m))}</div>'
+        f'<div class="strip-sub">{e(" · ".join(saved_sub_parts))}</div>'
+        f'</div>'
+        f'<span class="strip-action">Goals</span></a>'
+    )
+
+    cap_strip_html = ""
+    if snap["cap_active"]:
+        cap_zone = str(snap["cap_zone"])
+        if cap_zone == "over":
+            cap_status = f"{format_inr(abs(int(snap['cap_remaining_paise'])))} over limit"
+            cap_cls = "warn"
+            pill_cls = "warn"
+        elif cap_zone == "buffer":
+            cap_status = f"In buffer ({format_inr(int(snap['cap_buffer_remaining_paise']))} left)"
+            cap_cls = "warn"
+            pill_cls = "warn"
+        else:
+            cap_status = "On track"
+            cap_cls = "pos"
+            pill_cls = "ok"
+        cap_strip_html = (
+            f'<div class="group-card pad" style="margin-top:10px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
+            f'<strong style="font-size:13.5px;">Limit: {e(format_inr(int(snap["cap_committed_total_paise"])))} / {e(format_inr(int(snap["cycle_cap_paise"])))}</strong>'
+            f'<span class="pill {pill_cls}">{e(cap_status)}</span>'
+            f'</div>'
+            f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar {cap_cls}" style="width:{min(100, int(snap["cap_used_pct"]))}%"></div></div>'
+            f'</div>'
+        )
+    elif snap["save_first_target_paise"] > 0:
+        lk_cyc = int(snap["locked_this_cycle_paise"])
+        sf_t = int(snap["save_first_target_paise"])
+        sf_rem = max(0, sf_t - lk_cyc)
+        sf_pct_done = min(100, round((lk_cyc * 100) / sf_t))
+        lock_amt = min(sf_rem, max(0, int(snap["cash_pool_paise"])))
+        lock_cta = (
+            f'<form class="inline" action="/goal/lock-target" method="post" style="margin-top:8px;">'
+            f'<input type="hidden" name="amount_paise" value="{lock_amt}">'
+            f'<button type="submit" class="btn-chip primary">Lock {e(format_inr(lock_amt))} now</button></form>'
+            if sf_rem > 0 and lock_amt > 0
+            else ""
+        )
+        cap_strip_html = (
+            f'<div class="group-card pad" style="margin-top:10px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
+            f'<strong style="font-size:13.5px;">Set aside this cycle: {e(format_inr(lk_cyc))} / {e(format_inr(sf_t))}</strong>'
+            f'<span class="pill {"ok" if lk_cyc >= sf_t else ""}">{sf_pct_done}%</span>'
+            f'</div>'
+            f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar pos" style="width:{sf_pct_done}%"></div></div>'
+            f'{lock_cta}'
+            f'</div>'
+        )
+
+    goals_plan = snap["goals_plan"]
+    goals_strip_html = ""
+    if int(goals_plan["active_count"]) > 0:
+        g_short = int(goals_plan["shortfall_per_day_paise"])
+        g_sub = (
+            f"Need {format_inr(int(goals_plan['total_required_per_day_paise']))}/day ({format_inr(g_short)}/day short)"
+            if g_short > 0
+            else f"Need {format_inr(int(goals_plan['total_required_per_day_paise']))}/day"
+        )
+        goals_strip_html = (
+            f'<a href="/review?tab=bills" class="strip-link">'
+            f'<span class="saved-dot-ico" aria-hidden="true">◎</span>'
+            f'<div class="strip-body">'
+            f'<div class="strip-title">{goals_plan["active_count"]} active goal{"s" if int(goals_plan["active_count"]) != 1 else ""}</div>'
+            f'<div class="strip-sub">{e(g_sub)}</div>'
+            f'</div>'
+            f'<span class="strip-action">Open</span></a>'
+        )
+
     calc_rows_html = [
-        f'<div class="calc-row"><span>Starting spending balance</span><strong>{e(format_inr(start_bal))}</strong></div>'
+        f'<div class="calc-row"><span>Balance at start</span><strong>{e(format_inr(start_bal))}</strong></div>'
     ]
     if snap["set_aside_paise"] > 0:
         calc_rows_html.append(
@@ -566,24 +775,28 @@ async def home(
         )
     if snap["committed_bills_paise"] > 0:
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Unpaid bills before payday</span><span class="num">− {e(format_inr(snap["committed_bills_paise"]))}</span></div>'
+            f'<div class="calc-row is-deduct"><span>Upcoming bills</span><span class="num">− {e(format_inr(snap["committed_bills_paise"]))}</span></div>'
         )
     if snap["unbilled_cc_paise"] > 0:
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Unbilled card spends</span><span class="num">− {e(format_inr(snap["unbilled_cc_paise"]))}</span></div>'
+            f'<div class="calc-row is-deduct"><span>Card dues</span><span class="num">− {e(format_inr(snap["unbilled_cc_paise"]))}</span></div>'
+        )
+    if snap["cap_active"]:
+        calc_rows_html.append(
+            f'<div class="calc-row is-deduct"><span>Spending limit left</span><span class="num">{e(format_inr(snap["cap_remaining_paise"]))}</span></div>'
         )
     calc_rows_html.append(
-        f'<div class="calc-row is-subtotal"><span>Available to spread</span><strong>{e(format_inr(pool_start_val))}</strong></div>'
+        f'<div class="calc-row is-subtotal"><span>Available to spend</span><strong>{e(format_inr(pool_start_val))}</strong></div>'
     )
     calc_rows_html.append(
-        f'<div class="calc-row"><span>Divided by {view.days_remaining} {day_word}</span><strong>{e(format_inr(view.opening_allowed_paise))} / day</strong></div>'
+        f'<div class="calc-row"><span>÷ {view.days_remaining} {day_word}</span><strong>{e(format_inr(view.opening_allowed_paise))} / day</strong></div>'
     )
     if view.spent_today_paise > 0:
         calc_rows_html.append(
             f'<div class="calc-row is-deduct"><span>Spent today</span><span class="num">− {e(format_inr(view.spent_today_paise))}</span></div>'
         )
     final_cls = "calc-row is-final is-over" if view.is_over else "calc-row is-final"
-    final_lbl = "Over today" if view.is_over else "Left for today"
+    final_lbl = "Over today" if view.is_over else "Left today"
     final_val = f"− {format_inr(abs(view.remaining_today_paise))}" if view.is_over else format_inr(view.remaining_today_paise)
     calc_rows_html.append(
         f'<div class="{final_cls}"><span>{final_lbl}</span><strong>{e(final_val)}</strong></div>'
@@ -591,12 +804,45 @@ async def home(
     calc_panel_html = f"""
       <div id="calcSheet" class="calc-sheet" hidden>
         {"".join(calc_rows_html)}
-        <div class="calc-summary-line">{e(calc_line)}</div>
         <div class="calc-foot-note">{e(pool_sub)}{(' · ' + aside_sub_html) if target_paise > 0 else ''}</div>
         <div class="calc-foot-note">{e(ui['safe_guide'])} {e(mode_info['note'])}{inv_note}</div>
       </div>"""
     chevron_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
 
+    glance_bits: list[str] = []
+    if accounted["percent"] is not None:
+        glance_bits.append(f"{accounted['percent']}% checked")
+    if yesterday_leftover:
+        glance_bits.append(f"Sweep {format_inr(yesterday_leftover['amount_paise'])}")
+    elif tot_m > 0:
+        glance_bits.append(f"{format_inr(tot_m)} saved")
+    glance_summary = " · ".join(glance_bits) if glance_bits else "More"
+
+    glance_html = f"""
+      <details class="opt-extras" style="margin-top:12px;">
+        <summary><span>At a glance · {e(glance_summary)}</span>{chevron_svg}</summary>
+        <div style="margin-top:10px;">
+          {sweep_card_html}
+          {proactive_html}
+          {cap_strip_html}
+          {freq_chips_html}
+          {goals_strip_html}
+          {saved_month_row}
+          {meta_strip_html}
+          {goal_bar}
+          <a href="/review?tab=balances" class="strip-link">
+            {render_mini_ring(accounted['percent'])}
+            <div class="strip-body">
+              <div class="strip-title">{e(accounted['label'])}</div>
+              <div class="strip-sub">{e(oldest_txt)}</div>
+            </div>
+            <span class="strip-action">{e(ui['check_balances_cta'])}</span>
+          </a>
+          {promise_row}
+        </div>
+      </details>"""
+
+    fixed_lbl_hero = "Daily pace" if (snap["cashflow_shape"] == "irregular" and lang == "en-IN") else ui["fixed_label"]
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/")}
     {notice}
@@ -611,7 +857,7 @@ async def home(
           kicker=kicker_txt,
           value_text=val_txt,
           sub_text=sub_txt,
-          fixed_label=ui['fixed_label'],
+          fixed_label=fixed_lbl_hero,
           spent_label=ui['spent_label'],
           fixed_value=format_inr(view.opening_allowed_paise),
           spent_value=format_inr(view.spent_today_paise),
@@ -619,14 +865,14 @@ async def home(
       <div class="hero-meta-row">
         {audio_btn_html}
         <button type="button" id="calcToggleBtn" class="calc-toggle" aria-expanded="false" aria-controls="calcSheet">
-          <span>How this is calculated</span>{chevron_svg}
+          <span>How this works</span>{chevron_svg}
         </button>
       </div>
       {calc_panel_html}
       {audio_player_html}
     </section>
 
-    <section>
+    <section style="margin-top:4px;">
       <div class="metric-grid">
         <a href="/review?tab=balances" class="metric-card">
           <div class="money-k">{e(ui['spending_pool'])}</div>
@@ -638,30 +884,15 @@ async def home(
           {goal_progress_html}
         </a>
       </div>
-      {sweep_card_html}
-      {meta_strip_html}
-      {goal_bar}
-
-      <a href="/review?tab=balances" class="strip-link">
-        {render_mini_ring(accounted['percent'])}
-        <div class="strip-body">
-          <div class="strip-title">{e(accounted['label'])}</div>
-          <div class="strip-sub">{e(oldest_txt)}</div>
-        </div>
-        <span class="strip-action">{e(ui['check_balances_cta'])}</span>
-      </a>
-      {promise_row}
+      {glance_html}
     </section>
 
     {due_waits_html}
     {_render_grouped_reviews(accounts, review_txs, ui, tx_lookup)}
 
-    <section>
+    <section style="margin-top:8px;">
       <div class="section-head">
-        <div class="section-title-wrap">
-          <span class="section-index">02</span>
-          <h2 class="section-title">{e(ui['tx_history'])}</h2>
-        </div>
+        <h2 class="section-title">{e(ui['tx_history'])}</h2>
         <a class="link-subtle" href="/review?tab=insights">{e(ui['tab_insights'])}</a>
       </div>
       {_render_date_grouped_activity(recent_txs, accounts_map)}
@@ -730,6 +961,7 @@ async def classify_account(request: Request, account_id: str, account_type: str 
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Account not found")
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/?msg=saved", status_code=303)
 
@@ -746,7 +978,7 @@ async def resolve_transaction(request: Request, tx_id: str, action: str = Form(.
         ).fetchone()
         if not owned:
             raise HTTPException(status_code=404, detail="Transaction not found")
-        if action == "keep_both":
+        if action in {"keep_both", "keep_date"}:
             conn.execute("UPDATE transactions SET needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
         elif action in {"merge_drop", "same_purchase"}:
             dup_row = conn.execute(
@@ -792,7 +1024,22 @@ async def resolve_transaction(request: Request, tx_id: str, action: str = Form(.
                 )
             conn.execute("DELETE FROM transactions WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
         elif action == "mark_transfer":
+            t_row = conn.execute(
+                "SELECT id, review_ref_id, amount_paise, date_iso, direction FROM transactions WHERE id = ? AND profile_id = ?",
+                (tx_id, profile["id"]),
+            ).fetchone()
             conn.execute("UPDATE transactions SET kind = 'transfer', needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+            if t_row and t_row["review_ref_id"]:
+                opp = "credit" if str(t_row["direction"]) == "debit" else "debit"
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET kind = 'transfer', needs_review_reason = NULL
+                    WHERE id = ? AND profile_id = ? AND amount_paise = ? AND date_iso = ? AND direction = ?
+                    """,
+                    (t_row["review_ref_id"], profile["id"], t_row["amount_paise"], t_row["date_iso"], opp),
+                )
+            recalculate_today_snapshot(conn, str(profile["id"]))
         elif action == "mark_expense":
             conn.execute("UPDATE transactions SET kind = 'expense', needs_review_reason = NULL WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
         elif action == "keep_income":
@@ -847,11 +1094,13 @@ async def save_first_income(request: Request, tx_id: str, set_aside_add: str = F
             "UPDATE profiles SET set_aside_paise = set_aside_paise + ? WHERE id = ?",
             (add_paise, profile["id"]),
         )
+        if add_paise > 0:
+            record_savings_lock(conn, str(profile["id"]), add_paise, kind="inflow_lock", note="Saved from incoming credit")
         conn.execute(
             "UPDATE transactions SET kind = 'income', needs_review_reason = NULL WHERE id = ? AND profile_id = ?",
             (tx_id, profile["id"]),
         )
-        if was_overdue:
+        if was_overdue or add_paise > 0:
             recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/?msg=saved", status_code=303)
@@ -859,15 +1108,62 @@ async def save_first_income(request: Request, tx_id: str, set_aside_add: str = F
 
 @router.post("/transactions/{tx_id}/undo")
 async def undo_transaction(request: Request, tx_id: str) -> RedirectResponse:
+    ids = [part.strip() for part in tx_id.split(",") if part.strip()]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Invalid transaction ID")
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
-        cur = conn.execute("DELETE FROM transactions WHERE id = ? AND profile_id = ?", (tx_id, profile["id"]))
+        placeholders = ",".join("?" for _ in ids)
+        cur = conn.execute(
+            f"DELETE FROM transactions WHERE profile_id = ? AND id IN ({placeholders})",
+            (profile["id"], *ids),
+        )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Transaction not found")
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
-    return RedirectResponse(url="/?msg=undone", status_code=303)
+    flag = "undone_multi" if cur.rowcount > 1 else "undone"
+    return RedirectResponse(url=f"/?msg={flag}", status_code=303)
+
+
+@router.post("/proactive/snooze")
+async def snooze_proactive_route(
+    request: Request,
+    rule_key: str = Form(...),
+    entity_id: str = Form(...),
+) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        snooze_proactive_rule(conn, str(profile["id"]), rule_key.strip(), entity_id.strip(), days=7)
+        conn.commit()
+    return RedirectResponse(url="/", status_code=303)
+
+
+@router.post("/goal/lock-target")
+async def lock_save_first_target(request: Request, amount_paise: int = Form(...)) -> RedirectResponse:
+    safe_amt = max(0, int(amount_paise or 0))
+    if safe_amt <= 0:
+        return RedirectResponse(url="/", status_code=303)
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        snap = get_or_lock_today_snapshot(conn, profile)
+        allowed = min(safe_amt, max(0, int(snap["cash_pool_paise"])))
+        if allowed <= 0:
+            return RedirectResponse(url="/", status_code=303)
+        conn.execute(
+            "UPDATE profiles SET set_aside_paise = set_aside_paise + ? WHERE id = ?",
+            (allowed, profile["id"]),
+        )
+        record_savings_lock(conn, str(profile["id"]), allowed, kind="inflow_lock", note="Locked cycle target")
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url=f"/?msg=saved&logged_amt={quote(format_inr(allowed))}", status_code=303)
 
 
 @router.post("/goal/sweep")
@@ -893,6 +1189,7 @@ async def sweep_yesterday_leftover(request: Request, for_date_iso: str = Form(de
             "UPDATE profiles SET set_aside_paise = set_aside_paise + ? WHERE id = ?",
             (amt, profile["id"]),
         )
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(
         url=f"/?msg=swept&undo_sweep={sweep_id}&logged_amt={quote(format_inr(amt))}",
@@ -918,5 +1215,6 @@ async def undo_goal_sweep(request: Request, sweep_id: str) -> RedirectResponse:
             (amt, profile["id"]),
         )
         conn.execute("DELETE FROM goal_sweeps WHERE id = ? AND profile_id = ?", (sweep_id, profile["id"]))
+        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/?msg=sweep_undone", status_code=303)

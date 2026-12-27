@@ -256,3 +256,216 @@ def test_name_match_level_supports_exact_partial_and_none() -> None:
     assert name_match_level("A HALDER", "Aritro Halder") == "partial"
     assert name_match_level("SWIGGY", "Aritro Halder") == "none"
     assert name_match_level("LIFE STYLE INTERNATIONAL PVT LTD", "Aritro Halder") == "none"
+
+
+def test_phase1_two_axis_helpers_and_goal_feasibility() -> None:
+    from app.domain.daily_budget import (
+        cadence_to_days,
+        compute_goal_feasibility,
+        compute_runway_days,
+        compute_suggested_cap_paise,
+    )
+
+    assert cadence_to_days("weekly") == 7
+    assert cadence_to_days("biweekly") == 14
+    assert cadence_to_days("monthly") == 30
+
+    # Bills ₹3,000 + estimated ₹7,000 + 15% buffer = ₹11,500
+    assert compute_suggested_cap_paise(bills_paise=300000, estimated_discretionary_paise=700000, buffer_pct=15) == 1150000
+    assert compute_runway_days(pool_paise=1500000, daily_burn_paise=50000) == 30
+    assert compute_runway_days(pool_paise=0, daily_burn_paise=50000) == 0
+    assert compute_runway_days(pool_paise=500000, daily_burn_paise=0) is None
+
+    gp = compute_goal_feasibility(
+        saved_paise=200000,
+        target_paise=500000,
+        target_date_iso="2027-01-26",
+        today_date_iso="2026-12-27",
+    )
+    assert gp["has_goal"] is True
+    assert gp["remaining_paise"] == 300000
+    assert gp["days_left"] == 30
+    assert gp["required_per_day_paise"] == 10000  # ₹100/day
+    assert gp["required_per_week_paise"] == 70000
+    assert gp["status"] == "active"
+
+    done = compute_goal_feasibility(saved_paise=500000, target_paise=500000, target_date_iso="2027-01-26", today_date_iso="2026-12-27")
+    assert done["status"] == "achieved" and done["remaining_paise"] == 0
+
+    over = compute_goal_feasibility(saved_paise=100000, target_paise=500000, target_date_iso="2026-12-20", today_date_iso="2026-12-27")
+    assert over["status"] == "overdue" and over["days_left"] == 0
+
+
+def test_phase3a_cap_buffer_and_multi_goals_plan() -> None:
+    from app.domain.daily_budget import (
+        advance_inflow_date,
+        compute_cap_buffer_status,
+        compute_goals_plan,
+        suggest_goal_waterfall,
+    )
+
+    # Cap ₹11,000 with 10% buffer -> base ₹10,000, buffer ₹1,000
+    ok_b = compute_cap_buffer_status(total_cap_paise=1100000, committed_paise=950000, buffer_pct=10)
+    assert ok_b["zone"] == "ok" and ok_b["base_cap_paise"] == 1000000 and ok_b["buffer_total_paise"] == 100000
+    in_b = compute_cap_buffer_status(total_cap_paise=1100000, committed_paise=1040000, buffer_pct=10)
+    assert in_b["zone"] == "buffer" and in_b["buffer_remaining_paise"] == 60000
+    ov_b = compute_cap_buffer_status(total_cap_paise=1100000, committed_paise=1150000, buffer_pct=10)
+    assert ov_b["zone"] == "over" and ov_b["buffer_remaining_paise"] == 0
+
+    assert advance_inflow_date("2026-12-20", "weekly") > "2026-12-27"
+
+    plan = compute_goals_plan(
+        [
+            {"id": "g1", "name": "Laptop", "kind": "save_goal", "priority": "must", "target_paise": 500000, "saved_paise": 200000, "target_date_iso": "2027-01-26", "status": "active"},
+            {"id": "g2", "name": "Card reader", "kind": "planned_buy", "priority": "want", "target_paise": 50000, "saved_paise": 0, "target_date_iso": "2027-01-03", "status": "active"},
+            {"id": "g3", "name": "Trip", "kind": "save_goal", "priority": "someday", "target_paise": 1000000, "saved_paise": 0, "target_date_iso": None, "status": "active"},
+        ],
+        set_aside_paise=300000,
+        today_date_iso="2026-12-27",
+        available_daily_paise=15000,
+    )
+    assert plan["unallocated_set_aside_paise"] == 100000
+    assert plan["allocated_paise"] == 200000
+    assert plan["goals"][0]["id"] == "g1"  # Must comes before Want & Someday
+    # Laptop ₹100/day + Card reader ₹72/day = ₹172/day vs ₹150/day -> ₹22/day shortfall
+    assert plan["total_required_per_day_paise"] == 17143
+    assert plan["shortfall_per_day_paise"] == 2143
+
+    wf = suggest_goal_waterfall(350000, plan)
+    assert wf[0] == {"goal_id": "g1", "name": "Laptop", "allocate_paise": 300000}
+    assert wf[1] == {"goal_id": "g2", "name": "Card reader", "allocate_paise": 50000}
+
+
+def test_phase3b_structured_promises_taper_and_consistency() -> None:
+    from app.domain.insights import TxFact, compute_rolling_consistency, evaluate_structured_promise
+
+    txs = [
+        TxFact(id="1", date_iso="2026-12-26", amount_paise=40000, direction="debit", kind="expense", payee="Swiggy", category="Food", tx_time_hhmm="23:10"),
+        TxFact(id="2", date_iso="2026-12-27", amount_paise=45000, direction="debit", kind="expense", payee="Zomato", category="Food", tx_time_hhmm="22:45"),
+        TxFact(id="3", date_iso="2026-12-27", amount_paise=120000, direction="debit", kind="expense", payee="Hospital cab", category="Food", is_one_off=True),
+    ]
+    # 1) category_cap ignores is_one_off
+    cat_ev = evaluate_structured_promise(
+        {"rule_type": "category_cap", "category": "Food", "limit_paise": 100000, "period": "week", "week_start_iso": "2026-12-21"},
+        txs,
+        today_date_iso="2026-12-27",
+        cycle_start_iso="2026-12-01",
+    )
+    assert cat_ev["used_paise"] == 85000 and cat_ev["status"] == "near"
+
+    # 2) count_cap taper: kept -> step_down; missed first time -> retry_first; missed after retry -> allow_ease
+    cnt_ok = evaluate_structured_promise(
+        {"rule_type": "count_cap", "category": "late_night", "max_count": 3, "next_period_target": 2, "period": "week", "week_start_iso": "2026-12-21", "retry_count": 0},
+        txs,
+        today_date_iso="2026-12-27",
+        cycle_start_iso="2026-12-01",
+    )
+    assert cnt_ok["used_count"] == 2 and cnt_ok["status"] == "near" and cnt_ok["taper_mode"] == "step_down"
+
+    cnt_miss1 = evaluate_structured_promise(
+        {"rule_type": "count_cap", "category": "late_night", "max_count": 1, "next_period_target": 0, "period": "week", "week_start_iso": "2026-12-21", "retry_count": 0},
+        txs,
+        today_date_iso="2026-12-27",
+        cycle_start_iso="2026-12-01",
+    )
+    assert cnt_miss1["status"] == "crossed" and cnt_miss1["taper_mode"] == "retry_first"
+
+    cnt_miss2 = evaluate_structured_promise(
+        {"rule_type": "count_cap", "category": "late_night", "max_count": 1, "next_period_target": 0, "period": "week", "week_start_iso": "2026-12-21", "retry_count": 1},
+        txs,
+        today_date_iso="2026-12-27",
+        cycle_start_iso="2026-12-01",
+    )
+    assert cnt_miss2["taper_mode"] == "allow_ease"
+
+    # 3) savings_target
+    sav_ev = evaluate_structured_promise(
+        {"rule_type": "savings_target", "limit_paise": 100000, "period": "month"},
+        txs,
+        today_date_iso="2026-12-27",
+        cycle_start_iso="2026-12-01",
+        saved_period_paise=120000,
+    )
+    assert sav_ev["status"] == "met" and sav_ev["pct"] == 100
+
+    # 4) Rolling consistency + transparent one-off count
+    cons = compute_rolling_consistency(
+        txs,
+        snapshots=[
+            {"date_iso": "2026-12-26", "opening_allowed_paise": 50000},
+            {"date_iso": "2026-12-27", "opening_allowed_paise": 50000},
+        ],
+        today_date_iso="2026-12-27",
+    )
+    assert cons["days_in_pace"] == 1 and cons["days_tracked"] == 2
+    assert cons["one_offs_month_count"] == 1 and cons["one_offs_month_paise"] == 120000
+
+
+def test_phase3c_proactive_priority_guards_and_frequent_chips() -> None:
+    from app.domain.daily_budget import DailyBudgetView
+    from app.domain.insights import TxFact
+    from app.domain.proactive import evaluate_proactive_cards, get_frequent_spend_chips
+
+    # Day-1 (<3 txs): suppresses stale/recurring/drift, shows starter_focus
+    snap_d1 = {
+        "view": DailyBudgetView(opening_allowed_paise=50000, spent_today_paise=0, remaining_today_paise=50000, is_over=False, tomorrow_preview_paise=50000, days_remaining=10, pool_paise=500000),
+        "cash_pool_paise": 500000,
+        "cashflow_shape": "fixed_periodic",
+        "cap_active": False,
+        "oldest_balance_age_days": 12,
+        "goals_plan": {"goals": [], "shortfall_per_day_paise": 0},
+    }
+    res_d1 = evaluate_proactive_cards(
+        snap=snap_d1,
+        txs=[TxFact(id="1", date_iso="2026-12-27", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food")],
+        bills=[],
+        active_promise=None,
+        promise_eval=None,
+        accounted={"status": "verified", "gap_paise": 25000},
+        main_problem="Impulse buys",
+        today_date_iso="2026-12-27",
+    )
+    assert res_d1["top"]["rule_key"] == "starter_focus"
+
+    # Full ledger: overdue bill beats cap buffer & stale check; snooze suppresses top card
+    txs = [
+        TxFact(id="1", date_iso="2026-12-25", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food"),
+        TxFact(id="2", date_iso="2026-12-26", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food"),
+        TxFact(id="3", date_iso="2026-12-27", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food"),
+        TxFact(id="4", date_iso="2026-12-27", amount_paise=90000, direction="debit", kind="expense", payee="Shoes", category="Shopping"),
+    ]
+    snap_buf = {
+        **snap_d1,
+        "cap_active": True,
+        "cap_zone": "buffer",
+        "cycle_cap_buffer_pct": 10,
+        "cap_buffer_remaining_paise": 40000,
+        "cycle_start_iso": "2026-12-01",
+    }
+    res_p = evaluate_proactive_cards(
+        snap=snap_buf,
+        txs=txs,
+        bills=[{"id": "b1", "name": "Wi-Fi", "amount_paise": 50000, "due_date_iso": "2026-12-25", "is_paid": 0}],
+        active_promise=None,
+        promise_eval=None,
+        accounted={"status": "verified", "gap_paise": 20000},
+        main_problem="Impulse buys",
+        today_date_iso="2026-12-27",
+    )
+    assert res_p["top"]["rule_key"] == "bill_overdue"
+
+    res_sn = evaluate_proactive_cards(
+        snap=snap_buf,
+        txs=txs,
+        bills=[{"id": "b1", "name": "Wi-Fi", "amount_paise": 50000, "due_date_iso": "2026-12-25", "is_paid": 0}],
+        active_promise=None,
+        promise_eval=None,
+        accounted={"status": "verified", "gap_paise": 20000},
+        main_problem="Impulse buys",
+        today_date_iso="2026-12-27",
+        dismissals={("bill_overdue", "b1")},
+    )
+    assert res_sn["top"]["rule_key"] == "cap_buffer_zone"
+
+    chips = get_frequent_spend_chips(txs)
+    assert len(chips) == 1 and chips[0]["payee"] == "Chai" and chips[0]["amount_label"] == "₹20" and chips[0]["count"] == 3

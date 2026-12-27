@@ -12,9 +12,15 @@ import uuid
 
 from app.domain.daily_budget import (
     SPENDING_ACCOUNT_TYPES,
+    compute_cap_buffer_status,
     compute_daily_budget_view,
+    compute_goal_feasibility,
+    compute_goals_plan,
     compute_opening_allowed_paise,
+    compute_runway_days,
     compute_spendable_pool_paise,
+    normalize_cashflow_shape,
+    normalize_saving_style,
 )
 from app.domain.insights import TxFact
 from app.domain.rules import (
@@ -63,9 +69,10 @@ def is_tx_after_checkpoint(tx_date_iso: str, tx_created_at: str | None, check_at
 def get_conn(db_path: Path | None = None) -> sqlite3.Connection:
     target = db_path or DB_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target)
+    conn = sqlite3.connect(target, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
@@ -109,6 +116,31 @@ def init_db(db_path: Path | None = None) -> None:
                 amount_paise INTEGER NOT NULL,
                 created_at TEXT NOT NULL,
                 UNIQUE(profile_id, for_date_iso),
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS savings_ledger (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                date_iso TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                amount_paise INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS goals (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'save_goal',
+                priority TEXT NOT NULL DEFAULT 'want',
+                target_paise INTEGER NOT NULL,
+                saved_paise INTEGER NOT NULL DEFAULT 0,
+                target_date_iso TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL,
                 FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
             );
 
@@ -262,8 +294,80 @@ def init_db(db_path: Path | None = None) -> None:
                 FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS agent_settings (
+                profile_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                cap_ledger TEXT NOT NULL DEFAULT 'ask',
+                cap_bills_promises TEXT NOT NULL DEFAULT 'ask',
+                cap_budget_goals TEXT NOT NULL DEFAULT 'ask',
+                cap_memory TEXT NOT NULL DEFAULT 'ask',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_memories (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'preference',
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'user',
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tools_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_pending_actions (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                message_id TEXT,
+                capability TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                summary_text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                resolved_at TEXT,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_activity_log (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                tool_name TEXT NOT NULL DEFAULT '',
+                user_summary TEXT NOT NULL,
+                detail_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'ok',
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS proactive_dismissals (
+                profile_id TEXT NOT NULL,
+                rule_key TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                snoozed_until TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (profile_id, rule_key, entity_id),
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tx_profile_date ON transactions(profile_id, date_iso DESC);
             CREATE INDEX IF NOT EXISTS idx_tx_utr ON transactions(profile_id, utr);
+            CREATE INDEX IF NOT EXISTS idx_agent_msg_profile ON agent_messages(profile_id, created_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_agent_act_profile ON agent_activity_log(profile_id, created_at DESC);
             """
         )
         # Non-destructive schema upgrades for existing local DBs
@@ -278,6 +382,40 @@ def init_db(db_path: Path | None = None) -> None:
         _add_column_if_missing(conn, "profiles", "last_check_tracked_delta_paise", "INTEGER")
         _add_column_if_missing(conn, "profiles", "last_check_actual_delta_paise", "INTEGER")
         _add_column_if_missing(conn, "profiles", "set_aside_target_date", "TEXT")
+        # Phase 1 two-axis engine columns (cashflow shape x saving style)
+        _add_column_if_missing(conn, "profiles", "cashflow_shape", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "profiles", "saving_style", "TEXT NOT NULL DEFAULT 'save_first'")
+        _add_column_if_missing(conn, "profiles", "inflow_cadence", "TEXT NOT NULL DEFAULT 'monthly'")
+        _add_column_if_missing(conn, "profiles", "target_runway_days", "INTEGER NOT NULL DEFAULT 45")
+        _add_column_if_missing(conn, "profiles", "floor_amount_paise", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "profiles", "cycle_cap_paise", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "profiles", "cycle_cap_buffer_pct", "INTEGER NOT NULL DEFAULT 10")
+        _add_column_if_missing(conn, "profiles", "save_first_target_paise", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "profiles", "save_first_pct", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "profiles", "cycle_start_date", "TEXT")
+        # Phase 3B structured promises + one-off exception flag
+        _add_column_if_missing(conn, "transactions", "is_one_off", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "promises", "rule_type", "TEXT NOT NULL DEFAULT 'custom_habit'")
+        _add_column_if_missing(conn, "promises", "category", "TEXT")
+        _add_column_if_missing(conn, "promises", "limit_paise", "INTEGER")
+        _add_column_if_missing(conn, "promises", "max_count", "INTEGER")
+        _add_column_if_missing(conn, "promises", "next_period_target", "INTEGER")
+        _add_column_if_missing(conn, "promises", "period", "TEXT NOT NULL DEFAULT 'week'")
+        _add_column_if_missing(conn, "promises", "retry_count", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "promises", "check_ins_json", "TEXT NOT NULL DEFAULT '[]'")
+        _add_column_if_missing(conn, "agent_settings", "proactive_enabled", "INTEGER NOT NULL DEFAULT 1")
+        # Backfill cashflow_shape from legacy income_pattern without altering existing behavior
+        conn.execute(
+            """
+            UPDATE profiles
+            SET cashflow_shape = CASE
+                WHEN income_pattern = 'irregular' THEN 'irregular'
+                WHEN income_pattern = 'mixed' THEN 'mixed'
+                ELSE 'fixed_periodic'
+            END
+            WHERE cashflow_shape = '' OR cashflow_shape IS NULL
+            """
+        )
         # Remove legacy global active_profile_id pointer if present (per-visitor sessions replace it).
         conn.execute("DELETE FROM app_state WHERE key = 'active_profile_id'")
         conn.commit()
@@ -456,6 +594,8 @@ def record_transaction(
 ) -> dict[str, Any]:
     """Insert a transaction applying UTR-only auto-dedupe, self-transfer matching, and review prompts."""
     profile_id = str(profile["id"])
+    if account_id is None:
+        account_id = get_primary_spending_account_id(conn, profile_id)
     existing_rows = conn.execute(
         "SELECT id, date_iso, amount_paise, direction, payee, utr, kind FROM transactions WHERE profile_id = ?",
         (profile_id,),
@@ -512,12 +652,9 @@ def record_transaction(
         else:
             transfer_pair_id = find_matching_self_transfer(incoming, candidates)
             if transfer_pair_id:
-                kind = "transfer"
+                # Never silently pair equal same-day debit/credit as a transfer — ask the user first.
+                review_reason = "possible_self_transfer"
                 review_ref_id = transfer_pair_id
-                conn.execute(
-                    "UPDATE transactions SET kind = 'transfer', needs_review_reason = NULL, review_ref_id = ? WHERE id = ?",
-                    (incoming.id, transfer_pair_id),
-                )
             elif name_matches_user(payee, str(profile["user_name"])):
                 review_reason = "possible_self_transfer"
             elif action == "ask":
@@ -526,6 +663,13 @@ def record_transaction(
                 review_reason = "confirm_income_save_first"
             elif extra_review_reason:
                 review_reason = extra_review_reason
+    elif explicit_kind == "expense":
+        if action == "ask":
+            review_reason = "possible_duplicate"
+        elif extra_review_reason:
+            review_reason = extra_review_reason
+    elif extra_review_reason:
+        review_reason = extra_review_reason
 
     tx_id = uuid.uuid4().hex[:12]
     conn.execute(
@@ -724,24 +868,100 @@ def compute_derived_balances(conn: sqlite3.Connection, profile: sqlite3.Row) -> 
 
 
 def get_unpaid_bills_before_inflow(conn: sqlite3.Connection, profile: sqlite3.Row) -> int:
+    cycle_days = max(1, int(profile["cycle_days"] or 30))
+    today = today_iso()
+    shape = _profile_cashflow_shape(profile)
+    if shape == "irregular":
+        runway_d = max(1, int(_profile_col(profile, "target_runway_days", 45) or 45))
+        horizon_iso = (date.today() + timedelta(days=runway_d)).isoformat()
+    else:
+        _, is_overdue = _days_until_with_status(str(profile["next_inflow_date"]), today, cycle_days)
+        horizon_iso = (
+            (date.today() + timedelta(days=cycle_days)).isoformat()
+            if is_overdue
+            else str(profile["next_inflow_date"])
+        )
     rows = conn.execute(
         """
         SELECT amount_paise FROM recurring_bills
         WHERE profile_id = ? AND is_paid = 0 AND due_date_iso <= ?
         """,
-        (profile["id"], profile["next_inflow_date"]),
+        (profile["id"], horizon_iso),
     ).fetchall()
     return sum(int(r["amount_paise"]) for r in rows)
 
 
+def _profile_col(profile: sqlite3.Row, col: str, default: Any = None) -> Any:
+    return profile[col] if col in profile.keys() else default
+
+
+def _profile_cashflow_shape(profile: sqlite3.Row) -> str:
+    raw = str(_profile_col(profile, "cashflow_shape", "") or "").strip()
+    if raw:
+        return normalize_cashflow_shape(raw)
+    return normalize_cashflow_shape(str(profile["income_pattern"] or "fixed_date"))
+
+
+def _get_cycle_start_iso(profile: sqlite3.Row, today: str, cycle_days: int) -> str:
+    explicit = str(_profile_col(profile, "cycle_start_date", "") or "").strip()
+    if explicit:
+        try:
+            date.fromisoformat(explicit[:10])
+            return explicit[:10]
+        except ValueError:
+            pass
+    try:
+        next_d = date.fromisoformat(str(profile["next_inflow_date"]))
+        start = next_d - timedelta(days=max(1, cycle_days))
+        today_d = date.fromisoformat(today)
+        if start <= today_d:
+            return start.isoformat()
+    except ValueError:
+        pass
+    return today
+
+
+def record_savings_lock(conn: sqlite3.Connection, profile_id: str, amount_paise: int, *, kind: str = "inflow_lock", note: str = "") -> None:
+    """Record confirmed money locked into Set aside (separate from leftover sweeps and skipped Buy? items)."""
+    if amount_paise <= 0:
+        return
+    conn.execute(
+        """
+        INSERT INTO savings_ledger(id, profile_id, date_iso, kind, amount_paise, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        ("sl-" + uuid.uuid4().hex[:8], profile_id, today_iso(), kind, int(amount_paise), note[:120], _now_iso()),
+    )
+
+
 def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -> dict[str, Any]:
-    """Fix today's allowed amount each morning. Mid-day spending shows '₹X over' and lowers tomorrow."""
+    """Fix today's allowed amount each morning using the active cashflow_shape x saving_style engine.
+
+    - fixed_periodic / mixed: divides across days to next_inflow_date.
+    - irregular: stretches across target_runway_days (never forces a fake payday or overdue alert).
+    - save_first: uses real cash pool after Set aside, bills, and unbilled card spends.
+    - spend_cap: tracks total spending (including fixed bills) against cycle_cap_paise, capped by real cash pool.
+    """
     profile_id = str(profile["id"])
     today = today_iso()
     cycle_days = max(1, int(profile["cycle_days"] or 30))
-    days_remaining, is_inflow_overdue = _days_until_with_status(
-        str(profile["next_inflow_date"]), today, cycle_days
-    )
+    cashflow_shape = _profile_cashflow_shape(profile)
+    saving_style = normalize_saving_style(str(_profile_col(profile, "saving_style", "save_first") or "save_first"))
+    target_runway_days = max(1, int(_profile_col(profile, "target_runway_days", 45) or 45))
+    cycle_cap_paise = max(0, int(_profile_col(profile, "cycle_cap_paise", 0) or 0))
+    cycle_cap_buffer_pct = max(0, min(50, int(_profile_col(profile, "cycle_cap_buffer_pct", 10) or 0)))
+    floor_amount_paise = max(0, int(_profile_col(profile, "floor_amount_paise", 0) or 0))
+    save_first_target_paise = max(0, int(_profile_col(profile, "save_first_target_paise", 0) or 0))
+    save_first_pct = max(0, min(90, int(_profile_col(profile, "save_first_pct", 0) or 0)))
+    inflow_cadence = str(_profile_col(profile, "inflow_cadence", "monthly") or "monthly")
+
+    if cashflow_shape == "irregular":
+        days_remaining = target_runway_days
+        is_inflow_overdue = False
+    else:
+        days_remaining, is_inflow_overdue = _days_until_with_status(
+            str(profile["next_inflow_date"]), today, cycle_days
+        )
 
     derived = compute_derived_balances(conn, profile)
     accounts = derived["accounts"]
@@ -762,12 +982,43 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         ).fetchall()
     )
 
-    current_pool = compute_spendable_pool_paise(
+    cash_pool = compute_spendable_pool_paise(
         spending_accounts_balance_paise=spending_balance,
         set_aside_paise=set_aside,
         unbilled_credit_card_paise=unbilled_cc_net,
         committed_bills_paise=committed_bills,
     )
+
+    # Cycle total spending (includes paid reserved bills because spend_cap covers total spending).
+    cycle_start_iso = _get_cycle_start_iso(profile, today, cycle_days)
+    cycle_spent_paise = sum(
+        int(r["amount_paise"])
+        for r in conn.execute(
+            """
+            SELECT amount_paise FROM transactions
+            WHERE profile_id = ? AND date_iso >= ? AND date_iso <= ?
+              AND direction = 'debit' AND kind IN ('expense', 'bill_payment')
+            """,
+            (profile_id, cycle_start_iso, today),
+        ).fetchall()
+    )
+
+    cap_active = saving_style == "spend_cap" and cycle_cap_paise > 0
+    cap_committed_total = cycle_spent_paise + committed_bills
+    cap_remaining_paise = (cycle_cap_paise - cap_committed_total) if cap_active else None
+    cap_used_pct = min(999, round((cap_committed_total * 100) / cycle_cap_paise)) if cap_active else 0
+    is_good_cycle = (cap_committed_total <= cycle_cap_paise) if cap_active else None
+    cap_buf = compute_cap_buffer_status(
+        total_cap_paise=cycle_cap_paise if cap_active else 0,
+        committed_paise=cap_committed_total,
+        buffer_pct=cycle_cap_buffer_pct,
+    )
+
+    if cap_active and cap_remaining_paise is not None:
+        # Never allow spending beyond actual available cash even if the cap has headroom.
+        current_pool = min(cash_pool, cap_remaining_paise)
+    else:
+        current_pool = cash_pool
 
     snap = conn.execute(
         "SELECT * FROM daily_snapshots WHERE profile_id = ? AND date_iso = ?",
@@ -794,6 +1045,47 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         spent_today_paise=spent_today,
         days_remaining=days_remaining,
     )
+
+    # Runway calculation (most useful for irregular, also exposed cleanly to Coach/Ask tools)
+    burn_basis = (cycle_cap_paise // max(1, cycle_days)) if cap_active else opening
+    runway_days = compute_runway_days(pool_paise=cash_pool, daily_burn_paise=burn_basis)
+
+    # Goal-feasibility pacing
+    target_paise = int(_profile_col(profile, "set_aside_target_paise", 0) or 0)
+    target_date_str = str(_profile_col(profile, "set_aside_target_date", "") or "").strip() or None
+    goal_pacing = compute_goal_feasibility(
+        saved_paise=set_aside,
+        target_paise=target_paise,
+        target_date_iso=target_date_str,
+        today_date_iso=today,
+    )
+
+    # Locked savings in current cycle (for save_first progress)
+    locked_cycle_row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_paise), 0) AS total
+        FROM savings_ledger
+        WHERE profile_id = ? AND date_iso >= ? AND date_iso <= ?
+        """,
+        (profile_id, cycle_start_iso, today),
+    ).fetchone()
+    locked_this_cycle_paise = int(locked_cycle_row["total"]) if locked_cycle_row else 0
+
+    # Multi-goal sinking funds & planned buys (reconciled against Set aside)
+    goal_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM goals WHERE profile_id = ? ORDER BY created_at ASC",
+            (profile_id,),
+        ).fetchall()
+    ]
+    goals_plan = compute_goals_plan(
+        goal_rows,
+        set_aside_paise=set_aside,
+        today_date_iso=today,
+        available_daily_paise=view.opening_allowed_paise,
+    )
+
     return {
         "view": view,
         "spending_balance_paise": spending_balance,
@@ -806,6 +1098,32 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         "is_inflow_overdue": is_inflow_overdue,
         "oldest_balance_age_days": _oldest_balance_age_days(accounts),
         "has_balance_check": profile["last_balance_checked_at"] is not None,
+        # Phase 1 two-axis fields
+        "cashflow_shape": cashflow_shape,
+        "saving_style": saving_style,
+        "inflow_cadence": inflow_cadence,
+        "target_runway_days": target_runway_days,
+        "floor_amount_paise": floor_amount_paise,
+        "cycle_cap_paise": cycle_cap_paise,
+        "cycle_cap_buffer_pct": cycle_cap_buffer_pct,
+        "cycle_start_iso": cycle_start_iso,
+        "cycle_spent_paise": cycle_spent_paise,
+        "cap_active": cap_active,
+        "cap_committed_total_paise": cap_committed_total,
+        "cap_remaining_paise": cap_remaining_paise,
+        "cap_used_pct": cap_used_pct,
+        "is_good_cycle": is_good_cycle,
+        "cap_base_paise": int(cap_buf["base_cap_paise"]),
+        "cap_zone": str(cap_buf["zone"]),
+        "cap_buffer_total_paise": int(cap_buf["buffer_total_paise"]),
+        "cap_buffer_remaining_paise": int(cap_buf["buffer_remaining_paise"]),
+        "cash_pool_paise": cash_pool,
+        "runway_days": runway_days,
+        "save_first_target_paise": save_first_target_paise,
+        "save_first_pct": save_first_pct,
+        "locked_this_cycle_paise": locked_this_cycle_paise,
+        "goal_pacing": goal_pacing,
+        "goals_plan": goals_plan,
     }
 
 
@@ -864,6 +1182,7 @@ def load_tx_facts(conn: sqlite3.Connection, profile_id: str) -> list[TxFact]:
             worth_it=r["worth_it"],
             tx_time_hhmm=r["tx_time_hhmm"],
             account_type=str(r["acc_type"]),
+            is_one_off=bool(int(r["is_one_off"])) if "is_one_off" in r.keys() else False,
         )
         for r in rows
     ]
@@ -923,6 +1242,72 @@ def get_skipped_total_paise(conn: sqlite3.Connection, profile_id: str) -> int:
     return int(row["total"]) if row else 0
 
 
+def get_monthly_savings_summary(conn: sqlite3.Connection, profile: sqlite3.Row) -> dict[str, int | str]:
+    """Summarize savings for the current calendar month: locked inflow savings + leftover sweeps + skipped Buy? items (separate)."""
+    profile_id = str(profile["id"])
+    month_prefix = today_iso()[:7]
+    month_label = date.today().strftime("%B")
+    swept_row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_paise), 0) AS total, COUNT(*) AS cnt
+        FROM goal_sweeps
+        WHERE profile_id = ? AND for_date_iso LIKE ?
+        """,
+        (profile_id, f"{month_prefix}-%"),
+    ).fetchone()
+    swept_month_paise = int(swept_row["total"]) if swept_row else 0
+    swept_count = int(swept_row["cnt"]) if swept_row else 0
+    locked_row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_paise), 0) AS total, COUNT(*) AS cnt
+        FROM savings_ledger
+        WHERE profile_id = ? AND date_iso LIKE ?
+        """,
+        (profile_id, f"{month_prefix}-%"),
+    ).fetchone()
+    locked_month_paise = int(locked_row["total"]) if locked_row else 0
+    locked_count = int(locked_row["cnt"]) if locked_row else 0
+    total_saved_month_paise = swept_month_paise + locked_month_paise
+    set_aside_paise = int(profile["set_aside_paise"] or 0)
+    target_paise = int(profile["set_aside_target_paise"] or 0) if "set_aside_target_paise" in profile.keys() else 0
+    skipped_row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_paise), 0) AS total
+        FROM buy_decisions
+        WHERE profile_id = ? AND decision = 'skip' AND substr(created_at, 1, 7) = ?
+        """,
+        (profile_id, month_prefix),
+    ).fetchone()
+    skipped_month_paise = int(skipped_row["total"]) if skipped_row else 0
+    return {
+        "month_label": month_label,
+        "swept_month_paise": swept_month_paise,
+        "swept_count": swept_count,
+        "locked_month_paise": locked_month_paise,
+        "locked_count": locked_count,
+        "total_saved_month_paise": total_saved_month_paise,
+        "set_aside_paise": set_aside_paise,
+        "target_paise": target_paise,
+        "skipped_month_paise": skipped_month_paise,
+    }
+
+
+def get_primary_spending_account_id(conn: sqlite3.Connection, profile_id: str) -> str | None:
+    """Return the primary non-classification spending account (bank first, then pockets)."""
+    row = conn.execute(
+        """
+        SELECT id FROM accounts
+        WHERE profile_id = ?
+          AND account_type IN ('spending', 'cash_pocket', 'upi_lite_pocket')
+          AND needs_classification = 0
+        ORDER BY CASE WHEN account_type = 'spending' THEN 0 ELSE 1 END, display_name ASC
+        LIMIT 1
+        """,
+        (profile_id,),
+    ).fetchone()
+    return str(row["id"]) if row else None
+
+
 def get_last_used_spending_account_id(conn: sqlite3.Connection, profile_id: str) -> str | None:
     row = conn.execute(
         """
@@ -949,3 +1334,181 @@ def get_last_used_spending_account_id(conn: sqlite3.Connection, profile_id: str)
         (profile_id,),
     ).fetchone()
     return str(fallback["id"]) if fallback else None
+
+
+# ---------------------------------------------------------------------------
+# Pip Agent Storage Helpers (Settings, Memory, Messages, Approvals, Activity)
+# ---------------------------------------------------------------------------
+
+VALID_CAPABILITY_MODES = ("off", "read", "ask", "auto")
+CAPABILITY_COLUMNS = {
+    "ledger": "cap_ledger",
+    "bills_promises": "cap_bills_promises",
+    "budget_goals": "cap_budget_goals",
+    "memory": "cap_memory",
+}
+
+
+def get_agent_settings(conn: sqlite3.Connection, profile_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM agent_settings WHERE profile_id = ?", (profile_id,)).fetchone()
+    if row is None:
+        now = _now_iso()
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO agent_settings
+            (profile_id, enabled, cap_ledger, cap_bills_promises, cap_budget_goals, cap_memory, updated_at)
+            VALUES (?, 1, 'ask', 'ask', 'ask', 'ask', ?)
+            """,
+            (profile_id, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM agent_settings WHERE profile_id = ?", (profile_id,)).fetchone()
+    return {
+        "profile_id": profile_id,
+        "enabled": bool(int(row["enabled"])),
+        "proactive_enabled": bool(int(row["proactive_enabled"])) if "proactive_enabled" in row.keys() else True,
+        "cap_ledger": str(row["cap_ledger"]) if row["cap_ledger"] in VALID_CAPABILITY_MODES else "ask",
+        "cap_bills_promises": str(row["cap_bills_promises"]) if row["cap_bills_promises"] in VALID_CAPABILITY_MODES else "ask",
+        "cap_budget_goals": str(row["cap_budget_goals"]) if row["cap_budget_goals"] in VALID_CAPABILITY_MODES else "ask",
+        "cap_memory": str(row["cap_memory"]) if row["cap_memory"] in VALID_CAPABILITY_MODES else "ask",
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def update_agent_settings(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    *,
+    enabled: bool | None = None,
+    proactive_enabled: bool | None = None,
+    cap_ledger: str | None = None,
+    cap_bills_promises: str | None = None,
+    cap_budget_goals: str | None = None,
+    cap_memory: str | None = None,
+) -> dict[str, Any]:
+    cur = get_agent_settings(conn, profile_id)
+    new_enabled = cur["enabled"] if enabled is None else bool(enabled)
+    new_proactive = cur["proactive_enabled"] if proactive_enabled is None else bool(proactive_enabled)
+    new_vals = {
+        "cap_ledger": cap_ledger if cap_ledger in VALID_CAPABILITY_MODES else cur["cap_ledger"],
+        "cap_bills_promises": cap_bills_promises if cap_bills_promises in VALID_CAPABILITY_MODES else cur["cap_bills_promises"],
+        "cap_budget_goals": cap_budget_goals if cap_budget_goals in VALID_CAPABILITY_MODES else cur["cap_budget_goals"],
+        "cap_memory": cap_memory if cap_memory in VALID_CAPABILITY_MODES else cur["cap_memory"],
+    }
+    conn.execute(
+        """
+        UPDATE agent_settings
+        SET enabled = ?, proactive_enabled = ?, cap_ledger = ?, cap_bills_promises = ?, cap_budget_goals = ?, cap_memory = ?, updated_at = ?
+        WHERE profile_id = ?
+        """,
+        (
+            1 if new_enabled else 0,
+            1 if new_proactive else 0,
+            new_vals["cap_ledger"],
+            new_vals["cap_bills_promises"],
+            new_vals["cap_budget_goals"],
+            new_vals["cap_memory"],
+            _now_iso(),
+            profile_id,
+        ),
+    )
+    return get_agent_settings(conn, profile_id)
+
+
+def get_active_dismissals(conn: sqlite3.Connection, profile_id: str, today_date_iso: str) -> set[tuple[str, str]]:
+    rows = conn.execute(
+        "SELECT rule_key, entity_id FROM proactive_dismissals WHERE profile_id = ? AND snoozed_until > ?",
+        (profile_id, today_date_iso),
+    ).fetchall()
+    return {(str(r["rule_key"]), str(r["entity_id"])) for r in rows}
+
+
+def snooze_proactive_rule(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    rule_key: str,
+    entity_id: str,
+    *,
+    days: int = 7,
+) -> None:
+    until = (date.today() + timedelta(days=max(1, min(90, days)))).isoformat()
+    conn.execute(
+        """
+        INSERT INTO proactive_dismissals(profile_id, rule_key, entity_id, snoozed_until, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(profile_id, rule_key, entity_id)
+        DO UPDATE SET snoozed_until = excluded.snoozed_until, created_at = excluded.created_at
+        """,
+        (profile_id, rule_key[:60], entity_id[:80], until, _now_iso()),
+    )
+
+
+def log_agent_activity(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    *,
+    actor: str,
+    event_type: str,
+    capability: str,
+    user_summary: str,
+    tool_name: str = "",
+    detail: dict[str, Any] | None = None,
+    status: str = "ok",
+) -> str:
+    import json
+
+    log_id = "act-" + uuid.uuid4().hex[:10]
+    conn.execute(
+        """
+        INSERT INTO agent_activity_log
+        (id, profile_id, created_at, actor, event_type, capability, tool_name, user_summary, detail_json, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            log_id,
+            profile_id,
+            _now_iso(),
+            actor[:20],
+            event_type[:40],
+            capability[:30],
+            tool_name[:60],
+            user_summary[:240],
+            json.dumps(detail or {}, ensure_ascii=False)[:4000],
+            status[:20],
+        ),
+    )
+    return log_id
+
+
+def get_agent_memories(conn: sqlite3.Connection, profile_id: str, *, active_only: bool = True) -> list[sqlite3.Row]:
+    if active_only:
+        return conn.execute(
+            "SELECT * FROM agent_memories WHERE profile_id = ? AND active = 1 ORDER BY created_at DESC",
+            (profile_id,),
+        ).fetchall()
+    return conn.execute(
+        "SELECT * FROM agent_memories WHERE profile_id = ? ORDER BY active DESC, created_at DESC",
+        (profile_id,),
+    ).fetchall()
+
+
+def get_agent_messages(conn: sqlite3.Connection, profile_id: str, *, limit: int = 30) -> list[sqlite3.Row]:
+    rows = conn.execute(
+        "SELECT * FROM agent_messages WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?",
+        (profile_id, max(1, min(100, limit))),
+    ).fetchall()
+    return list(reversed(rows))
+
+
+def get_pending_agent_actions(conn: sqlite3.Connection, profile_id: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM agent_pending_actions WHERE profile_id = ? AND status = 'pending' ORDER BY created_at ASC",
+        (profile_id,),
+    ).fetchall()
+
+
+def get_agent_activity(conn: sqlite3.Connection, profile_id: str, *, limit: int = 80) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM agent_activity_log WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?",
+        (profile_id, max(1, min(200, limit))),
+    ).fetchall()

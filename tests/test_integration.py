@@ -19,6 +19,7 @@ def _reset_db(tmp_path: Path, monkeypatch) -> TestClient:
     # Keep integration tests fast, offline, and free of live Sarvam credit calls
     monkeypatch.setattr(onboarding_routes, "sarvam_configured", lambda: False)
     monkeypatch.setattr(capture_routes, "sarvam_configured", lambda: False)
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
     db_module.init_db(db_file)
     return TestClient(app, follow_redirects=False)
 
@@ -32,7 +33,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     onb = c.get("/onboarding")
     assert onb.status_code == 200 and "Try Live Demo" in onb.text
-    assert "Know what you can spend today without running out before payday." in onb.text
+    assert "A smarter way of managing your finance pockets." in onb.text
     assert "zero AI" not in onb.text
 
     # Start Live Demo
@@ -45,23 +46,27 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert "Demo profile" in home.text
     assert "₹9,260" in home.text
     assert "₹3,500" in home.text
-    assert "₹500 bills held" in home.text
+    assert "₹500 bills" in home.text
     assert "You can still spend" in home.text
     assert "₹260 today" in home.text
-    assert "₹9,500 − ₹3,500 set aside − ₹500 bills = ₹5,500 ÷ 11 days = ₹500, minus ₹240 spent" in home.text
+    assert "Available to spend" in home.text
+    assert "₹5,500" in home.text
     assert "Steady daily pacing toward a 2-month cushion" in home.text
     assert "<span>Fixed</span><strong>₹500</strong>" in home.text
     assert "Accounts" in home.text
     assert "Duplicate?" in home.text
     assert "Did you send this to yourself?" in home.text
 
-    # Buy? includes plain-English daily framing AND real ledger impact without jargon
+    # Buy? includes plain-English daily framing AND real ledger impact without misleading split bars
     buy = c.get("/buy?amount=2000&item=Shoes")
     assert buy.status_code == 200
     assert "zero AI" not in buy.text
+    assert "Deterministic arithmetic" not in buy.text
+    assert "Exact paise" not in buy.text
     assert "This is 4 days of spending money. Buy it and ₹500 a day becomes ₹318." in buy.text
     assert "Safe today after buy" in buy.text
-    assert "Spread over 3d" in buy.text
+    assert "Spread over 3d" not in buy.text
+    assert "After inflow (" not in buy.text
 
     # CSV import auto-merges exact UTR match (635882243575 exists in demo seed)
     csv_bytes = (
@@ -76,34 +81,45 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     # Review tabs render Bills, Insights (recurring StreamBox OTT + SVG pacing), Promise progress, Worth it? leaks
     rev = c.get("/review")
     assert rev.status_code == 200
-    assert "Bills &amp; Goal" in rev.text
+    assert "Goals &amp; Bills" in rev.text
     assert "Wi-Fi broadband" in rev.text
     assert "StreamBox OTT" in rev.text
     assert "marked not worth it" in rev.text
     assert "Use as next week" in rev.text
     assert "Kept" in rev.text and "Partial" in rev.text and "Missed" in rev.text
 
-    # Add a bill and confirm Fixed/Tomorrow pool updates cleanly
+    # Add a bill and confirm Fixed/Tomorrow pool recalculates immediately
     b_res = c.post("/review/bills", data={"name": "Hostel mess", "amount": "500", "due_date_iso": "2026-12-29"})
     assert b_res.status_code == 303
     rev_after_bill = c.get("/review?tab=bills")
     assert "Hostel mess" in rev_after_bill.text
 
-    # Mid-day confirmed inflow updates tomorrow preview while keeping today's fixed target locked
+    # Mid-day confirmed inflow updates tomorrow preview while keeping today's recalculated fixed target locked
     before_home = c.get("/").text
-    m_before = re.search(r"Tomorrow projects ₹([\d,]+)", before_home)
+    m_fixed_before = re.search(r"<span>Fixed</span><strong>₹([\d,]+(?:\.\d+)?)</strong>", before_home)
+    assert m_fixed_before is not None
+    fixed_after_bill = m_fixed_before.group(1)
+    assert float(fixed_after_bill.replace(",", "")) < 500
+    m_before = re.search(r"Tomorrow ~₹([\d,]+)", before_home)
     assert m_before is not None
     tmrw_before = int(m_before.group(1).replace(",", ""))
     inc = c.post("/capture/income", data={"amount": "1000", "set_aside_add": "0", "source_label": "Refund"})
     assert inc.status_code == 303
     after_home = c.get("/").text
-    assert "<span>Fixed</span><strong>₹500</strong>" in after_home
-    m_after = re.search(r"Tomorrow projects ₹([\d,]+)", after_home)
+    assert f"<span>Fixed</span><strong>₹{fixed_after_bill}</strong>" in after_home
+    m_after = re.search(r"Tomorrow ~₹([\d,]+)", after_home)
     assert m_after is not None
     tmrw_after = int(m_after.group(1).replace(",", ""))
     assert tmrw_after == tmrw_before + 100
 
-    # Language switch to Hindi works offline via static UI catalog, Urdu sets RTL + honest TTS note
+    # Language switch to Hindi sets lang="hi-IN" and reads from Sarvam translation cache (falls back cleanly offline), Urdu sets RTL
+    import app.i18n as _i18n_mod
+
+    with db_module.get_conn() as conn:
+        _i18n_mod.put_cached_translation(
+            conn, "en-IN", "hi-IN", _i18n_mod.UI_EN["safe_today"], "आज सुरक्षित खर्च", "mayura:v1"
+        )
+        conn.commit()
     r_hi = c.post("/language", data={"lang": "hi-IN", "next": "/"})
     assert r_hi.status_code == 303
     hi_home = c.get("/").text
@@ -116,16 +132,21 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert 'dir="rtl"' in ur_home
     assert "Text brief shown below in Urdu." in ur_home
 
-    # Switch back to English and test Ask Pocksy page & Sample Receipt route
+    # Switch back to English and test Pip page & Capture defaults to Voice + no model names in UI
     c.post("/language", data={"lang": "en-IN", "next": "/ask"})
     ask_page = c.get("/ask")
-    assert ask_page.status_code == 200 and "Ask Pocksy" in ask_page.text
+    assert ask_page.status_code == 200 and "Pip" in ask_page.text
+    for model_tok in ("Saaras v4", "Sarvam 105B", "Document AI", "Mayura Translate", "Bulbul v4", "Prism"):
+        assert model_tok not in ask_page.text
 
     cap = c.get("/capture")
-    assert cap.status_code == 200 and "Try sample receipt" in cap.text
-    assert "Choose multi-page PDF statement" in cap.text
+    assert cap.status_code == 200 and "Try demo receipt" in cap.text
+    assert 'id="pane-voice" class="pane active"' in cap.text
+    assert "Choose PDF statement" in cap.text
     assert "Pending invoices" in cap.text
     assert "MAX_SECS = 30" in cap.text
+    for model_tok in ("Saaras v4", "Sarvam 105B", "Document AI", "Mayura Translate", "Bulbul v4", "Prism"):
+        assert model_tok not in cap.text
 
     # Confirm Undo removes a newly logged entry cleanly
     inv_res = c.post("/capture/income", data={"amount": "200", "set_aside_add": "0", "source_label": "Test refund"})
@@ -154,7 +175,7 @@ def test_csv_import_keeps_pending_check_without_baseline(tmp_path: Path, monkeyp
     c.post("/capture/statement", files={"statement": ("s.csv", csv_bytes, "text/csv")})
     home = c.get("/").text
     assert "Pending check" in home
-    assert "Freelance mode" in home
+    assert "Irregular · Save first" in home
     # Statement row dated before onboarding checkpoint must NOT lower ₹5,000 balance
     assert "₹5,000" in home
 
@@ -364,7 +385,7 @@ def test_overdue_payday_spreads_over_cycle_days_and_recalculates(tmp_path: Path,
     )
     home = c.get("/").text
     assert "Has your money arrived? Until you tell me, I&#x27;m spreading this over 30 days." in home or "Has your money arrived? Until you tell me, I'm spreading this over 30 days." in home
-    assert "Add money received" in home
+    assert "Log income" in home
     assert "Change date" in home
     # ₹9,000 / 30 days = ₹300 (never dumps all ₹9,000)
     assert "<span>Fixed</span><strong>₹300</strong>" in home
@@ -391,6 +412,7 @@ def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, mo
     monkeypatch.setattr(db_module, "DB_PATH", db_file)
     monkeypatch.setattr(onboarding_routes, "sarvam_configured", lambda: False)
     monkeypatch.setattr(capture_routes, "sarvam_configured", lambda: False)
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
     db_module.init_db(db_file)
 
     client_a = TestClient(app, follow_redirects=False)
@@ -630,6 +652,15 @@ def test_step5_shared_ask_builder_template_guard_and_prism_checks(tmp_path: Path
         assert "4 days of spending money" in en_ans
         assert "₹500 a day becomes ₹318" in en_ans
 
+        i18n_mod.put_cached_translation(
+            conn,
+            "en-IN",
+            "hi-IN",
+            i18n_mod.ASK_TEMPLATES_EN["simulate_buy"],
+            i18n_mod.ASK_TEMPLATES_HI["simulate_buy"],
+            "mayura:v1",
+        )
+        conn.commit()
         hi_ans = services_mod.build_ask_answer_from_tool(
             conn, prof, "simulate_purchase_impact", {"amount_inr": "2000"}, display_lang="hi-IN"
         )
@@ -743,3 +774,1123 @@ def test_step5_shared_ask_builder_template_guard_and_prism_checks(tmp_path: Path
     ask_html = c.get("/ask").text
     assert "askMicBtn" in ask_html
     assert "Play answer" in ask_html
+
+
+def test_review_fixes_items_1_to_10(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from datetime import date, timedelta
+    import json
+
+    from app.domain.parsing import parse_receipt_datetime_checked
+
+    c = _reset_db(tmp_path, monkeypatch)
+
+    # Item 10: honest server-storage privacy text
+    onb = c.get("/onboarding").text
+    assert "Saved to this browser session. Don&#x27;t clear cookies." in onb or "Saved to this browser session. Don't clear cookies." in onb
+    assert "Stored in this browser" not in onb
+
+    inflow = (date.today() + timedelta(days=10)).isoformat()
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Riya",
+            "income_pattern": "fixed_date",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save steadily",
+            "starting_balance": "10000",
+            "next_inflow_date": inflow,
+            "set_aside": "0",
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    # Item 3 + Item 1: non-AI manual entry logs to primary spending account; saving balances preserves it
+    m_res = c.post(
+        "/capture/manual",
+        data={
+            "amount": "2000",
+            "payee": "Groceries",
+            "direction": "debit",
+            "category": "Food",
+            "date_iso": db_module.today_iso(),
+            "account_id": "",
+        },
+    )
+    assert m_res.status_code == 303
+    with db_module.get_conn() as conn:
+        acc_id = str(conn.execute("SELECT id FROM accounts WHERE profile_id = ? LIMIT 1", (pid,)).fetchone()["id"])
+        tx = conn.execute("SELECT account_id FROM transactions WHERE profile_id = ? AND payee = 'Groceries'", (pid,)).fetchone()
+        assert str(tx["account_id"]) == acc_id
+
+    rev_bal = c.get("/review?tab=balances").text
+    assert 'value="8000"' in rev_bal
+    c.post("/review/balances", data={f"bal_{acc_id}": "8000"})
+    assert "₹8,000" in c.get("/").text
+
+    # Item 1 (legacy account_id IS NULL row): shown explicitly in Balances tab
+    with db_module.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions(id, profile_id, date_iso, amount_paise, direction, kind, payee, category, account_id, source, created_at)
+            VALUES ('legacy-null', ?, ?, 50000, 'debit', 'expense', 'Legacy cash', 'Other', NULL, 'typed', ?)
+            """,
+            (pid, db_module.today_iso(), db_module._now_iso()),
+        )
+        conn.commit()
+    assert "Unassigned entries" in c.get("/review?tab=balances").text
+    with db_module.get_conn() as conn:
+        conn.execute("DELETE FROM transactions WHERE id = 'legacy-null'")
+        conn.commit()
+
+    # Item 2: future bills remain reserved even when next_inflow_date is overdue
+    with db_module.get_conn() as conn:
+        conn.execute(
+            "UPDATE profiles SET next_inflow_date = ? WHERE id = ?",
+            ((date.today() - timedelta(days=2)).isoformat(), pid),
+        )
+        conn.execute(
+            "INSERT INTO recurring_bills(id, profile_id, name, amount_paise, due_date_iso, is_paid, created_at) VALUES ('bill-fut', ?, 'Next week rent', 150000, ?, 0, ?)",
+            (pid, (date.today() + timedelta(days=7)).isoformat(), db_module._now_iso()),
+        )
+        conn.commit()
+        p2 = db_module.get_active_profile(conn, c.cookies.get("pocksy_sid"))
+        assert db_module.get_unpaid_bills_before_inflow(conn, p2) == 150000
+
+    # Restore inflow date to +10 days for bill-pay check
+    c.post("/profile/inflow-date", data={"next_inflow_date": inflow})
+
+    # Item 4 + Item 5: Pay & mark paid reduces balance & removes bill WITHOUT hitting spent_today or overspending
+    with db_module.get_conn() as conn:
+        p3 = db_module.get_active_profile(conn, c.cookies.get("pocksy_sid"))
+        s_before = db_module.get_or_lock_today_snapshot(conn, p3)
+    pay_b = c.post("/review/bills/bill-fut/pay")
+    assert pay_b.status_code == 303
+    # Double-submit does NOT pay twice
+    c.post("/review/bills/bill-fut/pay")
+    with db_module.get_conn() as conn:
+        p4 = db_module.get_active_profile(conn, c.cookies.get("pocksy_sid"))
+        s_after = db_module.get_or_lock_today_snapshot(conn, p4)
+        assert s_after["committed_bills_paise"] == 0
+        assert s_after["spending_balance_paise"] == s_before["spending_balance_paise"] - 150000
+        assert s_after["view"].spent_today_paise == s_before["view"].spent_today_paise
+        assert s_after["view"].pool_paise == s_before["view"].pool_paise
+
+    # Item 6: common bank date formats parse cleanly; invalid date sets fallback flag
+    assert parse_receipt_datetime_checked("01/12/26", fallback_date_iso="2026-12-27") == ("2026-12-01", False)
+    assert parse_receipt_datetime_checked("01-Dec-2026", fallback_date_iso="2026-12-27") == ("2026-12-01", False)
+    assert parse_receipt_datetime_checked("01-12-26", fallback_date_iso="2026-12-27") == ("2026-12-01", False)
+    assert parse_receipt_datetime_checked("24 Dec 2026", fallback_date_iso="2026-12-27") == ("2026-12-24", False)
+    assert parse_receipt_datetime_checked("2026-12-05T14:30:00Z", fallback_date_iso="2026-12-27") == ("2026-12-05", False)
+    assert parse_receipt_datetime_checked("garbage-date", fallback_date_iso="2026-12-27") == ("2026-12-27", True)
+
+    csv_bad_date = b"Date,Narration,Debit,Credit\nweird-dt,UPI/DR/111222333444/SHOP/SBI,99,\n"
+    imp = c.post("/capture/statement", files={"statement": ("b.csv", csv_bad_date, "text/csv")})
+    assert "date(s)+need+review" in imp.headers["location"]
+    assert "Check date" in c.get("/").text
+
+    # Item 7: equal same-day debit & credit ask before pairing as transfer
+    with db_module.get_conn() as conn:
+        p5 = db_module.get_active_profile(conn, c.cookies.get("pocksy_sid"))
+        r_d = db_module.record_transaction(
+            conn, p5, date_iso=db_module.today_iso(), amount_paise=77700, direction="debit", payee="Account A", source="typed"
+        )
+        r_c = db_module.record_transaction(
+            conn, p5, date_iso=db_module.today_iso(), amount_paise=77700, direction="credit", payee="Account B", source="typed"
+        )
+        conn.commit()
+        assert r_c["kind"] != "transfer"
+        assert r_c["needs_review_reason"] == "possible_self_transfer"
+    c.post(f"/transactions/{r_c['tx_id']}/resolve", data={"action": "mark_transfer"})
+    with db_module.get_conn() as conn:
+        k_d = conn.execute("SELECT kind FROM transactions WHERE id = ?", (r_d["tx_id"],)).fetchone()["kind"]
+        k_c = conn.execute("SELECT kind FROM transactions WHERE id = ?", (r_c["tx_id"],)).fetchone()["kind"]
+        assert k_d == "transfer" and k_c == "transfer"
+
+    # Item 8a: double-submitting Mark received records invoice income only once
+    c.post("/capture/invoice", data={"client_name": "Acme Co", "amount": "3000", "expected_date_iso": inflow})
+    with db_module.get_conn() as conn:
+        inv_id = str(conn.execute("SELECT id FROM pending_invoices WHERE profile_id = ?", (pid,)).fetchone()["id"])
+    c.post(f"/capture/invoice/{inv_id}/confirm")
+    c.post(f"/capture/invoice/{inv_id}/confirm")
+    with db_module.get_conn() as conn:
+        cnt = conn.execute("SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND payee = 'Acme Co'", (pid,)).fetchone()["c"]
+        assert cnt == 1
+
+    # Item 8b: Buy -> I paid after screenshot of same purchase raises duplicate warning
+    with db_module.get_conn() as conn:
+        p6 = db_module.get_active_profile(conn, c.cookies.get("pocksy_sid"))
+        db_module.record_transaction(
+            conn, p6, date_iso=db_module.today_iso(), amount_paise=123400, direction="debit", payee="Bookstore", utr="555666777888", source="screenshot"
+        )
+        conn.commit()
+    c.post("/buy/pay", data={"item_name": "Books", "amount": "1234", "account_id": "", "wait_id": ""})
+    with db_module.get_conn() as conn:
+        buy_row = conn.execute("SELECT needs_review_reason FROM transactions WHERE profile_id = ? AND payee = 'Books'", (pid,)).fetchone()
+        assert buy_row["needs_review_reason"] == "possible_duplicate"
+
+    # Item 9: pending or low-confidence receipt stages for confirmation instead of auto-saving
+    async def _fake_pending_receipt(*args, **kwargs):
+        return {
+            "ok": True,
+            "elapsed_sec": 1.2,
+            "data": {
+                "result": {
+                    "amount_inr": "450",
+                    "direction": "debit",
+                    "payee_or_sender": "Pending Shop",
+                    "status": "Pending",
+                    "payment_date_time": "2026-12-27",
+                }
+            },
+            "confidences": {"amount_inr": 0.9, "direction": 0.9},
+        }
+
+    monkeypatch.setattr(capture_routes, "extract_payment_receipt", _fake_pending_receipt)
+    with db_module.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO capture_jobs(id, profile_id, received_at, filename, content_type, size_bytes, saved_path, parse_status)
+            VALUES ('job-pend', ?, 'now', 'pend.png', 'image/png', 10, 'data/uploads/pend.png', 'processing')
+            """,
+            (pid,),
+        )
+        conn.commit()
+    asyncio.run(capture_routes._run_document_ai_job("job-pend", b"img", "pend.png", "image/png"))
+    with db_module.get_conn() as conn:
+        job = conn.execute("SELECT parse_status, linked_tx_id, tx_action FROM capture_jobs WHERE id = 'job-pend'").fetchone()
+        assert job["parse_status"] == "needs_confirm"
+        assert job["linked_tx_id"] is None
+        assert str(job["tx_action"]).startswith("stage:")
+    assert "Review &amp; confirm entry" in c.get("/receipts/job-pend").text
+
+
+def test_remaining_items_11_to_14(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+    import json
+
+    c = _reset_db(tmp_path, monkeypatch)
+    inflow = (date.today() + timedelta(days=10)).isoformat()
+
+    # Phase 1: onboarding supports all cashflow shapes & saving styles with distinct math
+    onb = c.get("/onboarding").text
+    assert "fixed / regular" in onb.lower()
+    assert "sets your daily math" in onb.lower()
+
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Meera",
+            "income_pattern": "lump_sum",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save ₹2,000 monthly",
+            "starting_balance": "10000",
+            "next_inflow_date": inflow,
+            "set_aside": "1000",
+            "display_lang": "en-IN",
+        },
+    )
+    profile = _client_profile(c)
+    assert profile is not None
+    pid = str(profile["id"])
+
+    # Log a manual expense, then edit and delete it
+    c.post(
+        "/capture/manual",
+        data={
+            "amount": "400",
+            "direction": "debit",
+            "payee": "Cafe Latte",
+            "category": "Food",
+            "date_iso": db_module.today_iso(),
+        },
+    )
+    with db_module.get_conn() as conn:
+        tx = conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND payee = 'Cafe Latte'", (pid,)).fetchone()
+        assert tx is not None
+        tx_id = str(tx["id"])
+
+    # Home links rows to /transactions/{id}/edit and avatar links to /settings
+    home_txt = c.get("/").text
+    assert f'/transactions/{tx_id}/edit' in home_txt
+    assert 'href="/settings"' in home_txt
+
+    edit_page = c.get(f"/transactions/{tx_id}/edit")
+    assert edit_page.status_code == 200 and "Cafe Latte" in edit_page.text
+
+    c.post(
+        f"/transactions/{tx_id}/edit",
+        data={
+            "amount": "550",
+            "date_iso": db_module.today_iso(),
+            "payee": "Cafe Brunch",
+            "direction": "debit",
+            "kind": "expense",
+            "category": "Food",
+            "account_id": "",
+            "raw_note": "Updated",
+        },
+    )
+    with db_module.get_conn() as conn:
+        updated = conn.execute("SELECT payee, amount_paise FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        assert updated["payee"] == "Cafe Brunch" and int(updated["amount_paise"]) == 55000
+
+    # Item 14: Saved this month reflects goal sweeps + Set aside + avoided Buy? items separately
+    month_label = date.today().strftime("%B")
+    with db_module.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO goal_sweeps(id, profile_id, for_date_iso, amount_paise, created_at) VALUES ('swp-test', ?, ?, 35000, ?)",
+            (pid, db_module.today_iso(), db_module._now_iso()),
+        )
+        conn.commit()
+    c.post("/buy/skip", data={"amount": "1200", "item_name": "Headphones"})
+    home_after = c.get("/").text
+    assert f"Saved in {month_label}: ₹350" in home_after
+    assert "₹1,000 total saved" in home_after
+    assert "₹1,200 skipped in Buy?" in home_after
+    rev_bills = c.get("/review?tab=bills").text
+    assert f"Saved in {month_label}" in rev_bills
+    assert "1 leftover sweep" in rev_bills
+    assert "Avoided in Buy?: ₹1,200" in rev_bills
+
+    # Item 12: Buy? drops Spread over 3d / After inflow bars
+    buy_txt = c.get("/buy?amount=1500&item=Jacket").text
+    assert "Spread over" not in buy_txt
+    assert "After inflow (" not in buy_txt
+    assert "Safe today after buy" in buy_txt
+
+    # Item 11: Settings profile edit, account add/remove, export JSON & CSV, delete transaction
+    settings_txt = c.get("/settings").text
+    assert "Profile &amp; Data" in settings_txt
+    assert "Income type" in settings_txt
+    assert "Saving method" in settings_txt
+    assert "Pip Controls" in settings_txt
+
+    c.post(
+        "/settings/profile",
+        data={
+            "user_name": "Meera K",
+            "income_pattern": "fixed_date",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Keep ₹3,000 buffer",
+            "next_inflow_date": inflow,
+            "cycle_days": "30",
+        },
+    )
+    c.post(
+        "/settings/accounts",
+        data={"display_name": "Cash wallet", "account_type": "cash_pocket", "balance": "500"},
+    )
+    with db_module.get_conn() as conn:
+        p_upd = db_module.get_active_profile(conn, c.cookies.get("pocksy_sid"))
+        assert p_upd["user_name"] == "Meera K"
+        cash_acc = conn.execute("SELECT id FROM accounts WHERE profile_id = ? AND display_name = 'Cash wallet'", (pid,)).fetchone()
+        assert cash_acc is not None
+        cash_id = str(cash_acc["id"])
+
+    exp_json = c.get("/settings/export.json")
+    assert exp_json.status_code == 200
+    data_j = json.loads(exp_json.text)
+    assert data_j["profile"]["user_name"] == "Meera K"
+    assert len(data_j["transactions"]) == 1
+    assert len(data_j["goal_sweeps"]) == 1
+
+    exp_csv = c.get("/settings/export.csv")
+    assert exp_csv.status_code == 200
+    assert "Cafe Brunch" in exp_csv.text
+
+    c.post(f"/settings/accounts/{cash_id}/delete")
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT id FROM accounts WHERE id = ?", (cash_id,)).fetchone() is None
+
+    c.post(f"/transactions/{tx_id}/delete")
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone() is None
+
+    # Item 11: Delete all data wipes profile and clears session
+    del_resp = c.post("/settings/delete-data", data={"confirm": "yes"})
+    assert del_resp.status_code == 303 and del_resp.headers["location"] == "/onboarding"
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT id FROM profiles WHERE id = ?", (pid,)).fetchone() is None
+    assert c.get("/").status_code == 303
+
+
+def test_judge_review_fixes_1_to_3(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from datetime import date, timedelta
+    import json
+
+    from app.domain import parse_inr_to_paise
+    from app.routes.capture import _sanitize_receipt_json
+    from app.routes.common import paise_to_input
+    import app.services as services_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+
+    # 1) Signed balance helpers preserve negative values without breaking default non-negative validation
+    assert paise_to_input(-16000) == "-160"
+    assert paise_to_input(-12345) == "-123.45"
+    assert parse_inr_to_paise("-160") is None
+    assert parse_inr_to_paise("-160", allow_negative=True) == -16000
+
+    # 2) Onboarding invalid balance redirects with friendly error instead of raw JSON 400
+    bad_onb = c.post(
+        "/onboarding",
+        data={
+            "user_name": "Judge",
+            "income_pattern": "irregular",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Save ₹5,000 for my laptop fund by March",
+            "starting_balance": "-500",
+            "next_inflow_date": (date.today() + timedelta(days=15)).isoformat(),
+            "display_lang": "hi-IN",
+        },
+        follow_redirects=False,
+    )
+    assert bad_onb.status_code == 303
+    assert "/onboarding?step=2&err=" in bad_onb.headers["location"]
+    assert "Enter a valid starting balance." in c.get(bad_onb.headers["location"]).text
+
+    # 3) Onboarding Hindi UI reads from Sarvam translation cache & preserves exact resolution text verbatim
+    import app.i18n as _i18n_mod
+
+    with db_module.get_conn() as conn:
+        _i18n_mod.put_cached_translation(
+            conn, "en-IN", "hi-IN", _i18n_mod.UI_EN["onb_try_demo"], "लाइव डेमो देखें", "mayura:v1"
+        )
+        conn.commit()
+    hi_onb = c.get("/onboarding?lang=hi-IN")
+    c.post("/language", data={"lang": "hi-IN", "next": "/onboarding"})
+    hi_html = c.get("/onboarding").text
+    assert "लाइव डेमो देखें" in hi_html
+    assert "pocksy_onb_draft_v1" in hi_html
+
+    inflow = (date.today() + timedelta(days=15)).isoformat()
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Judge",
+            "income_pattern": "fixed_date",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Save ₹5,000 for my laptop fund by March",
+            "starting_balance": "10000",
+            "next_inflow_date": inflow,
+            "set_aside": "2000",
+            "set_aside_target": "5000",
+            "set_aside_target_date": "2027-03-31",
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    assert prof["resolution_goal_summary"] == "Save ₹5,000 for my laptop fund by March"
+    pid = str(prof["id"])
+
+    # 4) Negative-balance account round-trips cleanly in /review?tab=balances
+    with db_module.get_conn() as conn:
+        acc_neg = db_module.ensure_account(
+            conn, pid, key_hint="sbi_1969", display_name="SBI - 1969", account_type_hint="spending", needs_classification=True
+        )
+        db_module.record_transaction(
+            conn,
+            prof,
+            date_iso=db_module.today_iso(),
+            amount_paise=16000,
+            direction="debit",
+            payee="Metro Chai",
+            category="Food",
+            account_id=acc_neg,
+            source="screenshot",
+        )
+        conn.commit()
+
+    # Classifying account recalculates Today snapshot immediately
+    c.post(f"/accounts/{acc_neg}/classify", data={"account_type": "spending"})
+    bal_html = c.get("/review?tab=balances").text
+    assert 'value="-160"' in bal_html
+    with db_module.get_conn() as conn:
+        main_acc = str(conn.execute("SELECT id FROM accounts WHERE profile_id = ? AND key_hint = 'primary'", (pid,)).fetchone()["id"])
+        snap_before = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert snap_before["spending_balance_paise"] == 984000
+    assert snap_before["view"].opening_allowed_paise == 53333
+    assert snap_before["view"].spent_today_paise == 16000
+    assert snap_before["view"].remaining_today_paise == 37333
+
+    # Saving untouched preserves pooled balance (no +₹320 inflation)
+    c.post("/review/balances", data={f"bal_{main_acc}": "10000", f"bal_{acc_neg}": "-160"})
+    with db_module.get_conn() as conn:
+        snap_after = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert snap_after["spending_balance_paise"] == 984000
+
+    # 5) Batch Quick Text Undo removes ALL staged transactions in one click
+    with db_module.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO staged_entries(id, profile_id, source, transcript, detected_lang, items_json, created_at)
+            VALUES ('stg-batch', ?, 'typed', 'chai 25, auto 60', 'auto', ?, ?)
+            """,
+            (
+                pid,
+                json.dumps([
+                    {"payee": "chai", "amount_paise": 2500, "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()},
+                    {"payee": "auto", "amount_paise": 6000, "direction": "debit", "category": "Transport", "date_iso": db_module.today_iso()},
+                ]),
+                db_module._now_iso(),
+            ),
+        )
+        conn.commit()
+    conf = c.post(
+        "/capture/stage/stg-batch/confirm",
+        data={
+            "count": "2",
+            "payee_0": "chai", "amount_0": "25", "cat_0": "Food", "dir_0": "debit", "date_0": db_module.today_iso(),
+            "payee_1": "auto", "amount_1": "60", "cat_1": "Transport", "dir_1": "debit", "date_1": db_module.today_iso(),
+        },
+        follow_redirects=False,
+    )
+    loc = conf.headers["location"]
+    assert "," in loc and "undo_tx=" in loc
+    undo_param = loc.split("undo_tx=", 1)[1].split("&", 1)[0]
+    undo_res = c.post(f"/transactions/{undo_param}/undo", follow_redirects=False)
+    assert undo_res.headers["location"] == "/?msg=undone_multi"
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND payee IN ('chai','auto')", (pid,)).fetchone()["c"] == 0
+
+    # 6) Receipt Raw JSON redacts presigned S3 URLs and AWS credential metadata
+    sanitized = _sanitize_receipt_json(
+        json.dumps({
+            "ok": True,
+            "data": {
+                "download_url": "https://saas-prod-akshar-uploads.s3.ap-south-1.amazonaws.com/x?X-Amz-Credential=AKIA",
+                "nested": {"note": "https://example.s3.amazonaws.com/foo", "X-Amz-Signature": "abc"},
+                "result": {"amount_inr": "140"},
+            },
+        })
+    )
+    assert "amazonaws.com" not in sanitized
+    assert "AKIA" not in sanitized
+    assert "abc" not in sanitized
+    assert "140" in sanitized
+
+    # 7) New Ask tools (category filter, goal progress, promise status) + lazy Ask template warming
+    c.post("/promises", data={"text": "Skip late-night food orders"})
+    warmed_calls: list[str] = []
+
+    async def _fake_translate(text, target_language_code, source_language_code="auto"):
+        warmed_calls.append(target_language_code)
+        return {"ok": True, "translated_text": f"[TA] {text}", "model": "mayura:v1"}
+
+    monkeypatch.setattr(services_mod, "translate_text_api", _fake_translate)
+    with db_module.get_conn() as conn:
+        p_now = _client_profile(c)
+        cat_ans = services_mod.build_ask_answer_from_tool(conn, p_now, "get_category_totals", {"days": 30, "category": "Food"}, display_lang="en-IN")
+        assert "Food spending in the last 30 days: ₹160 across 1 entries." in cat_ans
+        goal_ans = services_mod.build_ask_answer_from_tool(conn, p_now, "get_goal_progress", {}, display_lang="en-IN")
+        assert "₹2,000 of ₹5,000 (40%)" in goal_ans
+        prom_ans = services_mod.build_ask_answer_from_tool(conn, p_now, "get_promise_status", {}, display_lang="en-IN")
+        assert "Skip late-night food orders" in prom_ans
+        warmed = asyncio.run(services_mod.warm_ask_templates(conn, "ta-IN", has_key=True))
+        assert warmed > 0 and "ta-IN" in warmed_calls
+        ta_goal = services_mod.build_ask_answer_from_tool(conn, p_now, "get_goal_progress", {}, display_lang="ta-IN")
+        assert ta_goal.startswith("[TA] Goal:")
+
+
+def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    c = _reset_db(tmp_path, monkeypatch)
+
+    # A) Fixed/Periodic x Spend cap (total spending incl. bills, capped by actual cash)
+    inflow = (date.today() + timedelta(days=10)).isoformat()
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Cap User",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "spend_cap",
+            "inflow_cadence": "monthly",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Stay under ₹8,000 total this cycle",
+            "starting_balance": "15000",
+            "next_inflow_date": inflow,
+            "cycle_cap": "8000",
+            "cycle_cap_buffer_pct": "15",
+            "set_aside": "2000",
+            "set_aside_target": "5000",
+            "set_aside_target_date": (date.today() + timedelta(days=30)).isoformat(),
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    assert prof["cashflow_shape"] == "fixed_periodic"
+    assert prof["saving_style"] == "spend_cap"
+    assert int(prof["cycle_cap_paise"]) == 800000
+
+    # Add ₹2,000 bill due before inflow -> cap remaining = 8000 - 2000 = ₹6,000 over 10 days = ₹600/day
+    c.post("/review/bills", data={"name": "Hostel Wi-Fi", "amount": "2000", "due_date_iso": (date.today() + timedelta(days=3)).isoformat()})
+    with db_module.get_conn() as conn:
+        snap = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert snap["cap_active"] is True
+    assert snap["cap_remaining_paise"] == 600000
+    assert snap["is_good_cycle"] is True
+    assert snap["view"].opening_allowed_paise == 60000
+    assert snap["goal_pacing"]["required_per_day_paise"] == 10000  # ₹3,000 left over 30d = ₹100/day
+
+    home_html = c.get("/").text
+    assert "Fixed · Limit" in home_html
+    assert "On track" in home_html
+    assert "Need ₹100/day" in home_html
+
+    # Buy? shows goal acceleration line
+    buy_html = c.get("/buy?amount=1500").text
+    assert "50% of your remaining ₹3,000 goal" in buy_html
+
+    # Confirmed inflow with Set aside records into savings_ledger -> counted in Saved in [Month]
+    c.post("/capture/income", data={"amount": "5000", "set_aside_add": "1200", "source_label": "Side gig"})
+    with db_module.get_conn() as conn:
+        ms = db_module.get_monthly_savings_summary(conn, _client_profile(c))
+    assert ms["locked_month_paise"] == 120000
+    assert ms["total_saved_month_paise"] == 120000
+    assert "₹1,200 set aside" in c.get("/").text
+
+    # B) Irregular x Save first (uses target_runway_days, no fake payday/overdue warning)
+    c2 = _reset_db(tmp_path / "irreg", monkeypatch)
+    c2.post(
+        "/onboarding",
+        data={
+            "user_name": "Freelancer",
+            "cashflow_shape": "irregular",
+            "saving_style": "save_first",
+            "target_runway_days": "40",
+            "save_first_target": "3000",
+            "save_first_pct": "20",
+            "main_problem": "Running short early",
+            "resolution_text": "Keep 40-day buffer",
+            "starting_balance": "20000",
+            "next_inflow_date": "",
+            "display_lang": "en-IN",
+        },
+    )
+    with db_module.get_conn() as conn:
+        snap2 = db_module.get_or_lock_today_snapshot(conn, _client_profile(c2))
+    assert snap2["cashflow_shape"] == "irregular"
+    assert snap2["is_inflow_overdue"] is False
+    assert snap2["days_remaining"] == 40
+    assert snap2["view"].opening_allowed_paise == 50000  # ₹20,000 / 40d = ₹500/day
+    assert snap2["runway_days"] == 40
+    irreg_home = c2.get("/").text
+    assert "Irregular · Save first" in irreg_home
+    assert "Lasts ~40d at this pace." in irreg_home
+    assert "Has your money arrived?" not in irreg_home
+
+    # C) Settings update switches shape & style cleanly
+    c2.post(
+        "/settings/profile",
+        data={
+            "user_name": "Freelancer",
+            "cashflow_shape": "mixed",
+            "saving_style": "spend_cap",
+            "inflow_cadence": "biweekly",
+            "main_problem": "Running short early",
+            "resolution_text": "Keep 40-day buffer",
+            "next_inflow_date": (date.today() + timedelta(days=14)).isoformat(),
+            "cycle_days": "14",
+            "target_runway_days": "45",
+            "floor_amount": "10000",
+            "cycle_cap": "7000",
+            "cycle_cap_buffer_pct": "10",
+            "save_first_target": "2000",
+            "save_first_pct": "15",
+        },
+    )
+    with db_module.get_conn() as conn:
+        snap3 = db_module.get_or_lock_today_snapshot(conn, _client_profile(c2))
+    assert snap3["cashflow_shape"] == "mixed"
+    assert snap3["saving_style"] == "spend_cap"
+    assert snap3["floor_amount_paise"] == 1000000
+    assert snap3["cycle_cap_paise"] == 700000
+    assert "Mixed · Spending limit" in c2.get("/").text
+
+    # D) Review /budget-style route updates saving style cleanly
+    c2.post(
+        "/review/budget-style",
+        data={
+            "saving_style": "save_first",
+            "cycle_cap": "0",
+            "cycle_cap_buffer_pct": "10",
+            "save_first_target": "2500",
+            "save_first_pct": "20",
+        },
+    )
+    with db_module.get_conn() as conn:
+        snap4 = db_module.get_or_lock_today_snapshot(conn, _client_profile(c2))
+    assert snap4["saving_style"] == "save_first"
+    assert snap4["save_first_target_paise"] == 250000
+
+
+def test_phase2_pip_agent_permissions_hitl_memory_and_activity(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from datetime import date, timedelta
+    import json
+
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Ananya",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "inflow_cadence": "monthly",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Save ₹4,000 by March",
+            "starting_balance": "12000",
+            "next_inflow_date": (date.today() + timedelta(days=15)).isoformat(),
+            "set_aside": "1000",
+            "set_aside_target": "4000",
+            "set_aside_target_date": (date.today() + timedelta(days=60)).isoformat(),
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    # 1) Nav tab renamed to Pip & Controls/Activity links present
+    ask_html = c.get("/ask").text
+    assert ">Pip<" in ask_html
+    assert ">Controls<" in ask_html
+    assert "/ask/settings" in ask_html
+    assert "/ask/activity" in ask_html
+
+    # 2) Never exposes delete_account or delete_all_data tools
+    tool_names = {t["function"]["name"] for t in pip_mod.ALL_PIP_TOOLS}
+    assert "delete_transaction" in tool_names
+    assert "delete_account" not in tool_names
+    assert "delete_all_data" not in tool_names
+
+    # 3) System prompt enforces coaching boundary & Pip identity
+    with db_module.get_conn() as conn:
+        st = db_module.get_agent_settings(conn, pid)
+        sys_p = pip_mod._build_system_prompt(conn, prof, st, display_lang="en-IN")
+    assert "You are Pip" in sys_p
+    assert "NEVER recommend specific stocks, crypto" in sys_p
+    assert "CANNOT delete accounts" in sys_p
+
+    # 4) Permission gating: 'off' hides tools; 'read' hides write tools
+    with db_module.get_conn() as conn:
+        st_ro = {"cap_ledger": "read", "cap_bills_promises": "off", "cap_budget_goals": "ask", "cap_memory": "auto"}
+        vis = {t["function"]["name"] for t in pip_mod._visible_tools(st_ro)}
+    assert "get_financial_snapshot" in vis
+    assert "log_transaction" not in vis
+    assert "delete_transaction" not in vis
+    assert "get_bills_and_recurring" not in vis
+    assert "update_budget_or_goal" in vis
+    assert "save_memory" in vis
+
+    # 5) Disabled master switch blocks run_pip_turn cleanly
+    c.post(
+        "/ask/settings",
+        data={"enabled": "0", "cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"},
+    )
+    with db_module.get_conn() as conn:
+        off_res = asyncio.run(pip_mod.run_pip_turn(conn, prof, "hi pip"))
+    assert off_res["ok"] is False and off_res["disabled"] is True
+
+    # Re-enable Pip with default 'ask' modes
+    c.post(
+        "/ask/settings",
+        data={"enabled": "1", "cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"},
+    )
+
+    # 6) Mock 105B tool loop: propose log_transaction (creates HITL card, does NOT execute yet)
+    step_counter = {"n": 0}
+
+    async def _fake_log_turn(messages, tools=None, tool_choice="auto"):
+        step_counter["n"] += 1
+        if step_counter["n"] == 1:
+            return {
+                "ok": True,
+                "data": {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "function": {
+                                            "name": "log_transaction",
+                                            "arguments": json.dumps({"amount_inr": "120", "payee": "Corner Cafe", "category": "Food"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            }
+        return {"ok": True, "data": {"choices": [{"message": {"content": "I queued an approval card below to log ₹120 at Corner Cafe."}}]}}
+
+    monkeypatch.setattr(pip_mod, "chat_with_tools_105b", _fake_log_turn)
+    with db_module.get_conn() as conn:
+        turn1 = asyncio.run(pip_mod.run_pip_turn(conn, prof, "Log 120 at Corner Cafe"))
+        assert turn1["ok"] is True
+        assert len(turn1["pending_actions"]) == 1
+        act_id = turn1["pending_actions"][0]
+        assert conn.execute("SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND payee = 'Corner Cafe'", (pid,)).fetchone()["c"] == 0
+
+    # UI shows Allow this time / Always allow / Dismiss
+    pip_page = c.get("/ask").text
+    assert "Allow this time" in pip_page
+    assert "Always allow" in pip_page
+    assert "Dismiss" in pip_page
+
+    # Approve ONCE -> inserts tx, keeps cap_ledger == 'ask'
+    c.post(f"/ask/actions/{act_id}/approve", data={"mode": "once"})
+    with db_module.get_conn() as conn:
+        tx_row = conn.execute("SELECT id, amount_paise FROM transactions WHERE profile_id = ? AND payee = 'Corner Cafe'", (pid,)).fetchone()
+        assert tx_row is not None and int(tx_row["amount_paise"]) == 12000
+        tx_id = str(tx_row["id"])
+        assert db_module.get_agent_settings(conn, pid)["cap_ledger"] == "ask"
+
+    # 7) Delete transaction via Pip: propose card -> ALWAYS ALLOW -> deletes tx AND promotes cap_ledger to 'auto'
+    step_counter["n"] = 0
+
+    async def _fake_del_turn(messages, tools=None, tool_choice="auto"):
+        step_counter["n"] += 1
+        if step_counter["n"] == 1:
+            return {
+                "ok": True,
+                "data": {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_del",
+                                        "function": {
+                                            "name": "delete_transaction",
+                                            "arguments": json.dumps({"tx_id": tx_id, "reason": "user asked"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            }
+        return {"ok": True, "data": {"choices": [{"message": {"content": "Queued deletion approval card."}}]}}
+
+    monkeypatch.setattr(pip_mod, "chat_with_tools_105b", _fake_del_turn)
+    with db_module.get_conn() as conn:
+        turn2 = asyncio.run(pip_mod.run_pip_turn(conn, prof, "Delete that Corner Cafe entry"))
+        del_act_id = turn2["pending_actions"][0]
+
+    c.post(f"/ask/actions/{del_act_id}/approve", data={"mode": "always"})
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone() is None
+        assert db_module.get_agent_settings(conn, pid)["cap_ledger"] == "auto"
+
+    # Revert back to 'ask' via controls
+    c.post(
+        "/ask/settings",
+        data={"enabled": "1", "cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"},
+    )
+    with db_module.get_conn() as conn:
+        assert db_module.get_agent_settings(conn, pid)["cap_ledger"] == "ask"
+
+    # 8) Memory viewer/editor & dual activity logger (simple, detailed, JSON)
+    c.post("/ask/memories", data={"category": "commitment", "content": "Gym fee ₹1,200 due on 5th"})
+    settings_html = c.get("/ask/settings").text
+    assert "Gym fee ₹1,200 due on 5th" in settings_html
+
+    simple_act = c.get("/ask/activity?view=simple").text
+    detailed_act = c.get("/ask/activity?view=detailed").text
+    json_act = c.get("/ask/activity.json").json()
+    assert "Pip Activity" in simple_act
+    assert "actor=" in detailed_act and "tool=" in detailed_act
+    assert json_act["ok"] is True and json_act["count"] >= 5
+    event_types = {row["event_type"] for row in json_act["activity"]}
+    assert "action_proposed" in event_types
+    assert "action_approved_once" in event_types
+    assert "action_approved_always" in event_types
+    assert "permission_changed" in event_types
+    assert "memory_changed" in event_types
+
+
+def test_phase3a_goals_buffer_lock_and_main_focus(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    inflow = (date.today() + timedelta(days=10)).isoformat()
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Kiran",
+            "cashflow_shape": "mixed",
+            "saving_style": "save_first",
+            "inflow_cadence": "monthly",
+            "floor_amount": "10000",
+            "save_first_target": "2000",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Buy card reader and build laptop fund",
+            "starting_balance": "15000",
+            "next_inflow_date": inflow,
+            "set_aside": "1000",
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    # 1) Mixed mode base income hint on /capture?tab=income
+    assert "₹10,000 base" in c.get("/capture?tab=income").text
+
+    # 2) main_problem wired into Review -> Promise starter & Pip system prompt
+    assert "Max 4 late-night orders this week (next: 2)" in c.get("/review?tab=promise").text
+    with db_module.get_conn() as conn:
+        st = db_module.get_agent_settings(conn, pid)
+        assert "Main focus: Impulse buys" in pip_mod._build_system_prompt(conn, prof, st, display_lang="en-IN")
+
+    # 3) 1-tap Lock ₹2,000 save-first target from Home & deliberate Unlock
+    home_html = c.get("/").text
+    assert "Lock ₹2,000 now" in home_html
+    c.post("/goal/lock-target", data={"amount_paise": "200000"})
+    with db_module.get_conn() as conn:
+        snap = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert snap["set_aside_paise"] == 300000
+    assert snap["locked_this_cycle_paise"] == 200000
+
+    # Unlock ₹500 back to spendable pool
+    c.post("/review/set-aside/unlock", data={"amount": "500"})
+    with db_module.get_conn() as conn:
+        snap_u = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert snap_u["set_aside_paise"] == 250000
+
+    # 4) Multi-goal lifecycle: add planned_buy + fund + mark_bought (no double counting!)
+    c.post(
+        "/review/goals",
+        data={
+            "name": "Card reader",
+            "target": "500",
+            "kind": "planned_buy",
+            "priority": "must",
+            "target_date_iso": (date.today() + timedelta(days=7)).isoformat(),
+        },
+    )
+    with db_module.get_conn() as conn:
+        g_row = conn.execute("SELECT id FROM goals WHERE profile_id = ? AND name = 'Card reader'", (pid,)).fetchone()
+        assert g_row is not None
+        gid = str(g_row["id"])
+
+    c.post(f"/review/goals/{gid}/fund", data={"amount_paise": "50000"})
+    with db_module.get_conn() as conn:
+        s_f = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert s_f["goals_plan"]["allocated_paise"] == 50000
+    assert s_f["goals_plan"]["unallocated_set_aside_paise"] == 200000
+    assert s_f["set_aside_paise"] == 250000  # Total Set aside unchanged!
+
+    # Mark bought releases ₹500 from Set aside and logs expense once
+    c.post(f"/review/goals/{gid}/buy")
+    with db_module.get_conn() as conn:
+        s_b = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+        tx = conn.execute("SELECT amount_paise, source FROM transactions WHERE profile_id = ? AND payee = 'Card reader'", (pid,)).fetchone()
+    assert s_b["set_aside_paise"] == 200000
+    assert tx is not None and int(tx["amount_paise"]) == 50000 and str(tx["source"]) == "goal_buy"
+
+    # 5) Pip goal tools work deterministically
+    with db_module.get_conn() as conn:
+        p_now = _client_profile(c)
+        add_r = pip_mod.execute_write_action(conn, p_now, "add_goal", {"name": "Kurta", "target_inr": "3000", "kind": "planned_buy", "priority": "want"})
+        assert add_r["ok"] is True
+        lg = pip_mod.execute_read_tool(conn, p_now, "list_goals", {})
+        assert any(g["name"] == "Kurta" for g in lg["goals"])
+        al = pip_mod.execute_write_action(conn, p_now, "allocate_goal_funds", {"goal_id": add_r["goal_id"], "amount_inr": "1000"})
+        assert al["ok"] is True
+        conn.commit()
+
+
+def test_phase3b_structured_promise_routes_and_one_off_flag(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Dev",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Cut food orders gradually",
+            "starting_balance": "10000",
+            "next_inflow_date": (date.today() + timedelta(days=10)).isoformat(),
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    # Create a structured count_cap promise (4 -> 2)
+    c.post(
+        "/promises",
+        data={
+            "text": "Max 4 food orders this week",
+            "rule_type": "count_cap",
+            "category": "Food",
+            "max_count": "4",
+            "next_period_target": "2",
+            "period": "week",
+        },
+    )
+    c.post("/capture/manual", data={"amount": "150", "payee": "Lunch", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
+    with db_module.get_conn() as conn:
+        tx_id = str(conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND payee = 'Lunch'", (pid,)).fetchone()["id"])
+        pr_id = str(conn.execute("SELECT id FROM promises WHERE profile_id = ? AND outcome = 'active'", (pid,)).fetchone()["id"])
+
+    # Home shows structured promise progress
+    assert "1 / 4 used" in c.get("/").text
+    assert "Step down to 2" in c.get("/review?tab=promise").text
+
+    # Mark Lunch as one-off via Transaction Edit: excluded from promise count, STILL deducted from balance!
+    c.post(
+        f"/transactions/{tx_id}/edit",
+        data={
+            "amount": "150",
+            "date_iso": db_module.today_iso(),
+            "payee": "Lunch",
+            "direction": "debit",
+            "kind": "expense",
+            "category": "Food",
+            "is_one_off": "1",
+        },
+    )
+    with db_module.get_conn() as conn:
+        snap = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+    assert snap["spending_balance_paise"] == 985000  # Real cash STILL reduced!
+    p_html = c.get("/review?tab=promise").text
+    assert "0 / 4 used" in p_html
+    assert "1 one-off (₹150)" in p_html
+
+    # Step down taper updates max_count from 4 -> 2
+    c.post(f"/promises/{pr_id}/taper", data={"action": "step_down"})
+    with db_module.get_conn() as conn:
+        pr = conn.execute("SELECT max_count, next_period_target FROM promises WHERE id = ?", (pr_id,)).fetchone()
+    assert int(pr["max_count"]) == 2
+    assert int(pr["next_period_target"]) == 1
+
+    # Custom habit check-in
+    c.post("/promises", data={"text": "Bring tiffin", "rule_type": "custom_habit"})
+    with db_module.get_conn() as conn:
+        pr2 = conn.execute("SELECT id FROM promises WHERE profile_id = ? AND text = 'Bring tiffin'", (pid,)).fetchone()
+        pr2_id = str(pr2["id"])
+    c.post(f"/promises/{pr2_id}/checkin")
+    assert "Done today" in c.get("/review?tab=promise").text
+
+
+def test_phase3c_proactive_home_snooze_chips_and_shortcuts(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    c = _reset_db(tmp_path, monkeypatch)
+    # Manifest includes PWA shortcuts
+    manifest = c.get("/manifest.webmanifest").json()
+    assert len(manifest.get("shortcuts") or []) == 3
+
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Tara",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save ₹2,000 monthly",
+            "starting_balance": "10000",
+            "next_inflow_date": (date.today() + timedelta(days=10)).isoformat(),
+            "display_lang": "en-IN",
+        },
+    )
+    # Day-1 Home shows starter_focus proactive card
+    h1 = c.get("/").text
+    assert "Start with your focus: Small daily spends" in h1
+
+    # Snooze hides the starter_focus card
+    c.post("/proactive/snooze", data={"rule_key": "starter_focus", "entity_id": "onb"})
+    assert "Start with your focus: Small daily spends" not in c.get("/").text
+
+    # 1-tap frequent spend chips appear after 2 identical small spends
+    c.post("/capture/manual", data={"amount": "20", "payee": "Chai", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
+    c.post("/capture/manual", data={"amount": "20", "payee": "Chai", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
+    assert "+ Chai ₹20" in c.get("/").text
+    assert "+ Chai ₹20" in c.get("/capture?tab=type").text
+
+    # Proactive mute toggle in Pip Controls suppresses cards on Home
+    c.post("/review/bills", data={"name": "Overdue bill", "amount": "500", "due_date_iso": (date.today() - timedelta(days=2)).isoformat()})
+    assert "past due" in c.get("/").text
+    c.post(
+        "/ask/settings",
+        data={"enabled": "1", "proactive_enabled": "0", "cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"},
+    )
+    assert "past due" not in c.get("/").text
+
+
+def test_corrupted_ui_translation_placeholder_does_not_500(tmp_path: Path, monkeypatch) -> None:
+    import app.i18n as i18n_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    with db_module.get_conn() as conn:
+        for code in i18n_mod.SUPPORTED_LANGUAGES:
+            if code == "en-IN":
+                continue
+            i18n_mod.put_cached_translation(
+                conn, "en-IN", code, i18n_mod.UI_EN["onb_step_of"], "{Total}-এর step {cur}", "mayura:v1"
+            )
+        conn.commit()
+    for code in i18n_mod.SUPPORTED_LANGUAGES:
+        r = c.post("/language", data={"lang": code, "next": "/onboarding"})
+        assert r.status_code == 303
+        onb = c.get("/onboarding")
+        assert onb.status_code == 200
+        assert "Step 1 of 3" in onb.text
+
+
+def test_html_auto_translator_preserves_scripts_lang_select_and_amounts(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import app.html_translate as ht_mod
+    import app.i18n as i18n_mod
+
+    db_file = tmp_path / "test_ht.db"
+    monkeypatch.setattr(db_module, "DB_PATH", db_file)
+    db_module.init_db(db_file)
+    with db_module.get_conn() as conn:
+        i18n_mod.put_cached_translation(conn, "en-IN", "hi-IN", "Quick entry", "त्वरित प्रविष्टि", "mayura:v1")
+        i18n_mod.put_cached_translation(conn, "en-IN", "hi-IN", "How this works", "यह कैसे काम करता है", "mayura:v1")
+        conn.commit()
+
+    sample_html = (
+        '<!doctype html><html lang="hi-IN"><body>'
+        '<select class="lang-select"><option>English</option><option>বাংলা</option></select>'
+        '<h2>Quick entry</h2>'
+        '<a href="/ask">Pip</a>'
+        '<span>पाइप और नाटक</span>'
+        '<button title="How this works">₹9,260</button>'
+        '<script>const x = "Quick entry";</script>'
+        '</body></html>'
+    )
+    out = asyncio.run(ht_mod.translate_html_document(sample_html, "hi-IN", allow_api=False))
+    assert "त्वरित प्रविष्टि" in out
+    assert ">पीप</a>" in out
+    assert "पीप और प्ले" in out
+    assert 'title="यह कैसे काम करता है"' in out
+    assert "₹9,260" in out
+    assert '<option>English</option>' in out
+    assert 'const x = "Quick entry";' in out

@@ -391,6 +391,7 @@ async def translate_text_api(
     *,
     target_language_code: str,
     source_language_code: str = "auto",
+    mode: str = "formal",
 ) -> dict[str, Any]:
     """Translate text using Mayura (10 Indic + English, colloquial) or Sarvam Translate (incl. Urdu)."""
     clean = text.strip()
@@ -404,25 +405,32 @@ async def translate_text_api(
         "model": model,
     }
     if model == "mayura:v1":
-        payload["mode"] = "modern-colloquial"
+        payload["mode"] = mode
     headers = {
         "api-subscription-key": get_api_key(),
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(base_url=BASE_URL, timeout=45.0) as client:
-        resp = await client.post("/translate", headers=headers, json=payload)
-        if resp.status_code >= 400:
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=12.0) as client:
+            resp = await client.post("/translate", headers=headers, json=payload)
+            if resp.status_code >= 400:
+                return {
+                    "ok": False,
+                    "model": model,
+                    "error": parse_friendly_error(resp.text, "Translation failed."),
+                }
+            data = resp.json()
             return {
-                "ok": False,
+                "ok": True,
                 "model": model,
-                "error": parse_friendly_error(resp.text, "Translation failed."),
+                "translated_text": str(data.get("translated_text") or clean),
+                "source_language_code": str(data.get("source_language_code") or source_language_code),
             }
-        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
         return {
-            "ok": True,
+            "ok": False,
             "model": model,
-            "translated_text": str(data.get("translated_text") or clean),
-            "source_language_code": str(data.get("source_language_code") or source_language_code),
+            "error": str(exc) or "Translation request failed.",
         }
 
 
