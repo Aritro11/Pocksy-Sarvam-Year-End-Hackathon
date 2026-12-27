@@ -1,136 +1,78 @@
 # Pocksy
 
-**Make your money last.**  
-A mobile-first PWA built with **Python + FastAPI + SQLite** and **Sarvam AI** for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon.
+**A smarter way of managing finance pockets.**  
 
-> **Live demo:** https://pocksy.duckdns.org  
-> **Core principle:** **Zero AI in financial arithmetic.** AI is used strictly for *perception, translation, speech, and read-only tool-backed phrasing*. Every rupee, allowance, bill deduction, reconciliation check, and `Buy?` simulation uses exact integer `paise` math in `app/domain/`.
+Mobile-first PWA built with Python, FastAPI, SQLite, and Sarvam AI for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon. It helps people track spending, stick to savings promises, and make calmer day-to-day money decisions.
+
+>**Live demo:** https://pocksy.duckdns.org 
+---
+
+## Key Features
+
+### Tailored logic for different income streams
+Whether you get a regular salary, earn unpredictably from freelance work, or have a mix of both, Pocksy adjusts its budget math to match. If money arrives on a set date, it spreads what you have until the next payday; if your income is uneven, it helps you stretch your current cash over as many days as you choose. You can also save the way you prefer — put money aside first and spend what is left, or set one overall spending limit (including bills) and stay under it.
+
+### Quick voice-based logging
+Speak in any of 11 Indian languages or mixed English from the default **Voice** tab, with automatic language detection and no extra dropdowns. Pocksy extracts each item and shows an editable preview before anything hits the ledger.
+
+### Personal agent (Pip)
+Pip is a minimal chat coach that supports both text and voice, remembers durable preferences, and can read, log, edit, or delete single entries. Users can control access to sensitive data with layered permissions, approve or reject agent actions, and audit every action in a simple or detailed/JSON activity log. Users can also use Pip for planning a big purchase and for general personal finance advice.
+
+### Promises, goals & reminders
+Set structured promises (category limits, count limits with retry-before-ease step-down, staying under budget, savings targets, or daily habits) and mark surprise expenses as `One-off` so they skip habit rules while still updating real balances. Manage multiple savings goals and planned buys at once, and get calm, rule-based Home reminders with a 7-day snooze and one-tap repeat chips.
+
+### Before you buy & Worth it? insights
+Test any purchase against today's budget, tomorrow's estimate, bills, and savings goals before paying, then choose **Buy**, **Wait** (revisit in 2 days), or **Skip**. Tag past spends as worth it or not to surface leaks, spot repeat bills, and check spending pace over time.
+
+### Receipts, statements & 11 languages
+Scan UPI screenshots or PDFs (verified on Navi, PhonePe, Google Pay, Paytm, and Slice; upload fallback for BHIM) or import CSV/PDF bank statements with exact duplicate merging. Full-app translation covers 11 Indian languages (including Urdu RTL), backed by a shared global SQLite cache so translations stay consistent across users and turns.
 
 ---
 
-## What Makes Pocksy Different
+## Sarvam Products Used
 
-1. **One fixed morning daily number (`Safe today`):**  
-   `(Spending Pool − User-chosen Set aside − Unpaid bills due before next inflow − Net unbilled credit card spends) ÷ days left`.  
-   Overspending shows `₹X over` today instead of shifting the baseline; tomorrow adjusts cleanly.
-2. **Real `Buy?` simulation (100% pure arithmetic, zero AI):**  
-   Shows exact impact on `Safe today`, `Tomorrow ≈`, days of daily pace, and whether a purchase dips into `Set aside` or reserved bills.
-3. **Closes the `Worth it?` → Insight → Promise loop:**  
-   Tag spends `✓`/`✕` → Pocksy totals what was marked not worth it by category and late-night window (e.g., after 10 PM) → one tap turns a leak into next week's promise with factual progress counts (no streak shaming).
-4. **Built for students and fixed-allowance budgets:**  
-   One spending pot, one next-inflow date, unpaid bills held out, and pending invoices kept outside `Safe today` until marked received. Income labels change wording only — all modes use the same even-pace daily calculation.
-5. **11 Indian languages + uniform display language:**  
-   Supports English, Hindi, Bengali, Marathi, Tamil, Telugu, Odia, Kannada, Malayalam, Urdu (RTL), and Punjabi. Speak in Hindi or mix English + local language — Pocksy normalizes voice & typed entries into the app's **single selected display language** and stages an editable **Confirm & Save** preview before logging.
-6. **Honest trust, corrections & data control:**  
-   - `Money accounted for` displays `Pending check` until a real baseline balance check exists.
-   - Strict **12-digit UTR-only auto-deduplication** (asks before merging same-amount, same-day spends like two ₹20 chais or equal same-day debit/credit transfers).
-   - Plain non-AI manual entry, inline edit/delete for entries, profile & account management, JSON/CSV export, and full data deletion from `/settings`.
-   - Recurring spend detector + inline SVG cumulative pacing chart (`actual` vs `even pace`).
+Internal model names are kept in documentation and code; the user-facing UI stays plain and jargon-free.
 
----
-
-## Sarvam AI Products Used
-
-| Product | Role in Pocksy | Notes |
+| Product | Role in Pocksy | Guardrail |
 | :--- | :--- | :--- |
-| **Document AI** (`Sarvam Vision`) | Extracts receipt fields + per-field confidence scores (`annotations`) from shared/uploaded screenshots and multi-page PDF bank statements (`transactions` array + `Opening + Credits − Debits = Closing` check). | Verified live on 5/6 UPI apps (Navi, PhonePe, GPay, Paytm, Slice; ~4.6–7.2s). Upload fallback works for BHIM. Includes one-tap **Try sample receipt**. |
-| **Saaras v4** | Transcribes/translates voice notes with auto language detection and `translate` / `codemix` modes. | Normalizes mixed English + local-language speech into the chosen uniform display language. |
-| **Sarvam 105B** | Structured JSON extraction from voice/typed notes, 1-line resolution summary, and **`Ask Pocksy`** read-only Q&A via V2 tool calling (`POST /v2/chat/completions`). | `105B` never calculates math itself — it invokes deterministic Python tools returning exact `paise` values. |
-| **Mayura & Sarvam Translate** | Translates UI strings (SQLite-cached), dynamic briefs, and non-English voice transcripts (`POST /translate`). | Routes 10 Indic + English colloquial/code-mixed strings to `mayura:v1`, and Urdu (`ur-IN`) / longer inputs to `sarvam-translate:v1`. |
-| **Bulbul v4-flash** | **`Listen (15s)`** spoken daily brief (`POST /text-to-speech`) in 10 Indic + English languages. | Honest fallback note shown for Urdu (`ur-IN`), which Bulbul does not currently support. |
-| **Sarvam Prism** | Fast categorical merchant triage (`POST /v2/systemone`) into `Food / Transport / Bills / Shopping / Study / Health / Other` with confidence gating. | **Never** used in `Buy?` or financial advice. Low confidence prompts the user. |
+| **Document AI** | Extracts receipt fields with confidence scores and multi-page PDF bank statements. | Checks statement totals (`opening + credits − debits = closing`); stages low-confidence/pending receipts for confirmation. |
+| **Saaras v4** | Transcribes voice logs and voice questions with automatic language detection. | Stages parsed items for review before saving. |
+| **Sarvam 105B** | Parses typed/voice entries into structured items and powers Pip's multi-step tool calling. | Never computes rupee math itself; all numbers come from deterministic Python tools. |
+| **Mayura & Sarvam Translate** | Translates UI copy across 11 languages (`formal` mode for native script; `sarvam-translate:v1` for Urdu/Odia/long text). | Global first-write-wins SQLite cache, `{placeholder}` validation, brand-term glossary, and skips `₹`+digit strings so amounts never change. |
+| **Bulbul v4-flash** | Reads the daily brief and Pip replies aloud in 10 Indic languages and English. | Shows an honest text-only notice for Urdu (`ur-IN`), which is not supported by TTS. |
+| **Sarvam Prism** | Assists merchant category triage and near-miss duplicate/self-transfer hints. | Never used in `Buy?`, balances, or financial advice; never auto-merges without user confirmation. |
 
 ---
 
-## Verified Real UPI App Share Sheet Matrix
-
-| App | Android Web Share Target | Extraction |
-| :--- | :--- | :--- |
-| **Navi** | Shown | Amount, direction, UTR, date, account extracted |
-| **PhonePe** | Shown | Amount, direction, UTR, date, account extracted |
-| **Google Pay** | Shown | Amount, direction, UTR, date, account extracted |
-| **Paytm** | Shown | Amount, direction, UTR, date, account extracted |
-| **Slice** | Shown | Amount, direction, UTR, date, `slice CC xx3171` extracted |
-| **BHIM** | Not shown in Android Share Sheet | Handled via Upload fallback on `/capture` |
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-  User["Mobile PWA / Browser"] --> Routes["app/routes/* (FastAPI routers)"]
-  Routes --> Domain["app/domain/* (Pure Python paise math, zero AI)"]
-  Routes --> Services["app/services.py (Orchestration & CSV parser)"]
-  Services --> Sarvam["app/sarvam_client.py"]
-  Sarvam --> DocAI["Document AI (receipts + PDF statements)"]
-  Sarvam --> Saaras["Saaras v4 (STT translate / codemix)"]
-  Sarvam --> LLM["Sarvam 105B (extraction + tool-calling Q&A)"]
-  Sarvam --> Trans["Mayura / Sarvam Translate (11 languages)"]
-  Sarvam --> TTS["Bulbul v4-flash (15s spoken brief)"]
-  Sarvam --> Prism["Sarvam Prism (merchant category only)"]
-  Routes --> DB["SQLite (data/pocksy.db, WAL)"]
-```
-
-### Project Layout
-
-```text
-app/
-  domain/
-    __init__.py      # Exact integer paise parsing & Indian digit formatting
-    parsing.py       # UTR, account keys, receipt dates & HH:MM timestamps
-    daily_budget.py  # Morning-locked Safe today, bills, Buy? ledger impact
-    rules.py         # UTR-only dedupe, self-transfers, Money accounted for
-    insights.py      # Worth it? leaks, recurring detector, pacing, spoken brief
-  i18n.py            # 11-language registry (incl. Urdu RTL), routing & UI catalog
-  db.py              # SQLite schema, non-destructive migrations, ledger queries
-  demo_seed.py       # Rich Demo Mode (SBI, UPI Lite, Slice CC, bills, leaks, invoice)
-  sarvam_client.py   # Thin async client for all 6 Sarvam AI products
-  services.py        # Pipelines, SQLite translation cache, Ask Pocksy tools, CSV parser
-  ui.py              # Matte obsidian design system, gauges, SVG pacing chart, RTL
-  routes/            # Modular FastAPI routers: onboarding, home, capture, buy, review, ask
-  static/            # PWA icons + synthetic sample-receipt.png
-  main.py            # Clean app entrypoint mounting routers
-scripts/
-  smoke_sarvam.py    # CLI smoke test for Sarvam APIs
-tests/
-  test_domain.py     # Pure domain, i18n routing & client helper tests
-  test_integration.py # End-to-end route tests across Demo, bills, Buy?, CSV, staging, Undo
-```
-
----
-
-## Local Setup
+## Installation
 
 Requires Python `3.11+` and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
 cp .env.example .env.local
-# Add your SARVAM_API_KEY inside .env.local (never commit it)
+# Add your SARVAM_API_KEY inside .env.local
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000` and tap **Try Live Demo** to explore pooled accounts, upcoming bills, Slice Card rail handling, `Worth it?` leak analysis, recurring detection, SVG cycle pacing, and the **Try sample receipt** button.
+Open `http://127.0.0.1:8000`. Run tests anytime with:
 
-### Run Tests
 ```bash
-uv run pytest -v
+uv run pytest -q
 ```
 
-### Android Share Target (HTTPS via Cloudflare Tunnel)
+To install on Android with Share Target support over HTTPS:
 
 ```bash
 cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
-Open the printed `https://*.trycloudflare.com` URL on Android Chrome → **⋮ → Install app**.
-
 ---
 
-## Privacy, Tone & Safety Notes
+## Privacy
 
-- `SARVAM_API_KEY` stays strictly server-side in `.env.local` (git-ignored).
-- Local SQLite databases and uploaded receipts live under `data/` (git-ignored).
-- `app/static/sample-receipt.png` is synthetic with zero personal data.
-- Strictly factual and non-judgmental copy: no streak-shaming, no guilt alerts, no investment or ranking advice.
+- Local SQLite databases (`data/pocksy.db`) and uploaded receipts under `data/` are git-ignored.
+- Profiles are linked to the browser session cookie; users can export their data as JSON or CSV, manage accounts, or permanently delete all data from `/settings`.
+- The built-in sample receipt (`app/static/sample-receipt.png`) is synthetic and contains no personal data.
+- Receipt debug JSON redacts presigned URLs and credential metadata.
+- Pocksy and Pip keep copy factual and non-judgmental: no streak-shaming, and no stock, crypto, mutual fund, or loan advice.
