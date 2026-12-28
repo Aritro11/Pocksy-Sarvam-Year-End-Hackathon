@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.i18n import UI_EN, build_lang_options_html, get_lang_spec
 
-ASSET_VER = "20261227o"
+ASSET_VER = "20261228h"
 
 
 def e(val: object) -> str:
@@ -116,33 +116,21 @@ def upi_row_avatar(
     direction: str = "debit",
     account_label: str = "",
 ) -> str:
-    """40px Sarvam pastel medallion with clean flush corner rail indicator."""
+    """Clean single 36px category icon or initial medallion (no corner rail badge)."""
+    del account_label  # kept for caller compatibility
     is_transfer = kind in {"transfer", "card_payment", "pocket_topup"}
-    is_lite = kind == "pocket_topup" or "lite" in account_label.lower()
-    is_card = "card" in account_label.lower() or "cc" in account_label.lower()
     if is_transfer:
         fg, bg, path = CAT_META["transfer"]
-        core = f'<div class="row-mark" style="color:{fg};background:{bg};"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{path}</svg></div>'
-        badge_cls, badge_svg = "rail-badge xfer", '<svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
-    elif direction == "credit":
+        return f'<div class="row-mark" style="color:{fg};background:{bg};"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{path}</svg></div>'
+    if direction == "credit":
         initials = "".join(w[0] for w in (payee or "?").strip().split()[:2]).upper()[:2] or "?"
-        core = f'<div class="row-mark person" style="color:#355017;background:linear-gradient(145deg,#f2f8eb,#c8e4b0);">{e(initials)}</div>'
-        badge_cls, badge_svg = "rail-badge in", '<svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M17 7L7 17M17 17H7V7"/></svg>'
-    else:
-        cat_key = (category or "other").strip().lower()
-        if cat_key in CAT_META and cat_key != "other":
-            fg, bg, path = CAT_META[cat_key]
-            core = f'<div class="row-mark" style="color:{fg};background:{bg};"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{path}</svg></div>'
-        else:
-            initials = "".join(w[0] for w in (payee or "?").strip().split()[:2]).upper()[:2] or "?"
-            core = f'<div class="row-mark person" style="color:#212191;background:linear-gradient(145deg,#fafcff,#d2dff9);">{e(initials)}</div>'
-        if is_lite:
-            badge_cls, badge_svg = "rail-badge lite", '<svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>'
-        elif is_card:
-            badge_cls, badge_svg = "rail-badge card", '<svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="2" y="5" width="20" height="14" rx="2"/></svg>'
-        else:
-            badge_cls, badge_svg = "rail-badge out", '<svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M7 17L17 7M7 7h10v10"/></svg>'
-    return f'<div class="row-avatar-wrap">{core}<span class="{badge_cls}" aria-hidden="true">{badge_svg}</span></div>'
+        return f'<div class="row-mark person" style="color:#355017;background:#eef6e6;">{e(initials)}</div>'
+    cat_key = (category or "other").strip().lower()
+    if cat_key in CAT_META and cat_key != "other":
+        fg, bg, path = CAT_META[cat_key]
+        return f'<div class="row-mark" style="color:{fg};background:{bg};"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{path}</svg></div>'
+    initials = "".join(w[0] for w in (payee or "?").strip().split()[:2]).upper()[:2] or "?"
+    return f'<div class="row-mark person" style="color:#212191;background:#eef2fd;">{e(initials)}</div>'
 
 
 def render_allowance_ruler(
@@ -158,8 +146,11 @@ def render_allowance_ruler(
     spent_label: str,
     fixed_value: str,
     spent_value: str,
+    action_html: str = "",
+    footer_action_html: str = "",
 ) -> str:
-    """Bold dark twilight hero card with scalloped gateway arch & indigo→saffron pill ruler."""
+    """Clean, flat-accent daily spend hero with inline summary and quiet actions."""
+    del remaining_paise
     if opening_paise <= 0:
         spent_pct = 100 if spent_paise > 0 else 0
     else:
@@ -172,27 +163,26 @@ def render_allowance_ruler(
     return f"""
     <div class="{card_cls}">
       <div class="hero-top">
-        <div style="min-width:0;">
+        <div style="min-width:0;flex:1;">
           <div class="{status_cls}"><span>{e(kicker)}</span></div>
           <div class="{val_cls}">{e(value_text)}</div>
         </div>
-        <div class="hero-side">
-          <div class="hero-kv"><span>{e(fixed_label)}</span><strong>{e(fixed_value)}</strong></div>
-          <div class="hero-kv"><span>{e(spent_label)}</span><strong>{e(spent_value)}</strong></div>
-        </div>
+        {action_html}
       </div>
       <div class="ruler-wrap" role="img" aria-label="Spent {spent_pct} percent of today's budget">
         <div class="ruler-track">
           <div class="{fill_cls}" style="width:{spent_pct}%"></div>
           {over_mark}
         </div>
-        <div class="ruler-scale" style="margin-top:7px;">
-          <span>₹0</span>
-          <span>{spent_pct}% used</span>
-          <span>{e(fixed_value)}</span>
+        <div class="hero-meta-inline">
+          <span>{e(fixed_label)} {e(fixed_value)}</span>
+          <span>{e(spent_label)} {e(spent_value)}</span>
         </div>
       </div>
-      <div class="hero-sub"><span>{e(sub_text)}</span></div>
+      <div class="hero-sub">
+        <span>{e(sub_text)}</span>
+        {footer_action_html}
+      </div>
     </div>"""
 
 

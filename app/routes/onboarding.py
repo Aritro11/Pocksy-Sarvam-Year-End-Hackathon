@@ -235,6 +235,128 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
         if (advanceTimer) {{ clearTimeout(advanceTimer); advanceTimer = null; }}
       }}
 
+      function calcDaysUntil(dateStr) {{
+        if (!dateStr) return 30;
+        const t = new Date();
+        t.setHours(0, 0, 0, 0);
+        const p = dateStr.split('-').map(Number);
+        if (p.length !== 3) return 30;
+        const d = new Date(p[0], p[1] - 1, p[2]);
+        const diff = Math.round((d - t) / 86400000);
+        return Math.max(1, diff);
+      }}
+
+      function parseAmt(str) {{
+        const n = parseFloat(String(str || '').replace(/,/g, '').trim());
+        return isNaN(n) || n < 0 ? 0 : n;
+      }}
+
+      function fmtInr(n) {{
+        return '₹' + Math.round(n).toLocaleString('en-IN');
+      }}
+
+      function inferAccountType(name) {{
+        const low = String(name || '').toLowerCase();
+        if (low.includes('cash')) return 'cash_pocket';
+        if (low.includes('lite')) return 'upi_lite_pocket';
+        return 'spending';
+      }}
+
+      function collectAccounts() {{
+        const list = document.getElementById('onbAccountsList');
+        if (!list) return [];
+        return Array.from(list.querySelectorAll('.onb-acct-row')).map(row => {{
+          const name = (row.querySelector('.acct-name-inp')?.value || '').trim() || 'Account';
+          return {{
+            name,
+            type: inferAccountType(name),
+            balance: parseAmt(row.querySelector('.acct-bal-inp')?.value || ''),
+          }};
+        }});
+      }}
+
+      function syncAccountsTotalAndPreview() {{
+        const rows = collectAccounts();
+        const total = rows.reduce((s, r) => s + r.balance, 0);
+        const hiddenBal = document.getElementById('starting_balance');
+        const hiddenJson = document.getElementById('accounts_json');
+        const totalWrap = document.getElementById('onbTotalWrap');
+        const totalEl = document.getElementById('onbTotalBalance');
+        if (hiddenBal) hiddenBal.value = total > 0 ? String(Math.round(total * 100) / 100) : '';
+        if (hiddenJson) hiddenJson.value = JSON.stringify(rows);
+        if (totalEl) totalEl.textContent = fmtInr(total);
+        if (totalWrap) totalWrap.hidden = total <= 0;
+
+        const preview = document.getElementById('onbPreview');
+        const previewText = document.getElementById('onbPreviewText');
+        if (!preview || !previewText) return;
+
+        if (total <= 0) {{
+          preview.hidden = true;
+          return;
+        }}
+        preview.hidden = false;
+
+        const shape = form.querySelector('input[name="cashflow_shape"]:checked')?.value || 'fixed_periodic';
+        const style = form.querySelector('input[name="saving_style"]:checked')?.value || 'save_first';
+        const days = shape === 'irregular'
+          ? Math.max(7, parseInt(document.getElementById('target_runway_days')?.value || '30', 10) || 30)
+          : calcDaysUntil(document.getElementById('next_inflow_date')?.value || '');
+        const existingAside = parseAmt(document.getElementById('set_aside')?.value || '');
+
+        if (style === 'spend_cap') {{
+          const cap = parseAmt(document.getElementById('cycle_cap')?.value || '');
+          const pool = cap > 0 ? Math.min(Math.max(0, total - existingAside), cap) : Math.max(0, total - existingAside);
+          const daily = pool / days;
+          if (cap > 0 && total > cap) {{
+            previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong> from your ' + fmtInr(cap) + ' limit over ' + days + ' days. ' + fmtInr(Math.max(0, total - pool)) + ' stays untouched.';
+          }} else if (cap > 0) {{
+            previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong> over ' + days + ' days.';
+          }} else {{
+            previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong> over ' + days + ' days.';
+          }}
+        }} else {{
+          const sfAmt = parseAmt(document.getElementById('save_first_target')?.value || '');
+          const reserved = existingAside + sfAmt;
+          const pool = Math.max(0, total - reserved);
+          const daily = pool / days;
+          previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong>' + (reserved > 0 ? ' after ' + fmtInr(reserved) + ' set aside' : '') + ', over ' + days + ' days.';
+        }}
+      }}
+
+      function bindAccountRow(row) {{
+        const rm = row.querySelector('.acct-remove-btn');
+        if (rm) {{
+          rm.addEventListener('click', () => {{
+            row.remove();
+            syncAccountsTotalAndPreview();
+            saveDraft(true);
+          }});
+        }}
+        row.querySelectorAll('input, select').forEach(el => {{
+          el.addEventListener('input', syncAccountsTotalAndPreview);
+          el.addEventListener('change', syncAccountsTotalAndPreview);
+        }});
+      }}
+
+      const addAcctBtn = document.getElementById('addAccountBtn');
+      const acctsList = document.getElementById('onbAccountsList');
+      if (addAcctBtn && acctsList) {{
+        acctsList.querySelectorAll('.onb-acct-row').forEach(bindAccountRow);
+        addAcctBtn.addEventListener('click', () => {{
+          const row = document.createElement('div');
+          row.className = 'onb-acct-row';
+          row.innerHTML =
+            '<input type="text" class="acct-name-inp" placeholder="Account name" aria-label="Account name">' +
+            '<input type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">' +
+            '<button type="button" class="acct-remove-btn" aria-label="Remove account">Remove</button>';
+          acctsList.appendChild(row);
+          bindAccountRow(row);
+          row.querySelector('.acct-name-inp')?.focus();
+          syncAccountsTotalAndPreview();
+        }});
+      }}
+
       function syncModeFields() {{
         const shapeEl = form && form.querySelector('input[name="cashflow_shape"]:checked');
         const styleEl = form && form.querySelector('input[name="saving_style"]:checked');
@@ -255,6 +377,7 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
         if (capGrp) capGrp.hidden = !isCap;
         if (sfGrp) sfGrp.hidden = isCap;
         if (nextInp) nextInp.required = !isIrreg;
+        syncAccountsTotalAndPreview();
       }}
 
       function showStep(idx, opts) {{
@@ -286,6 +409,15 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
       }}
 
       function validateStep(idx) {{
+        if (idx === 2) {{
+          syncAccountsTotalAndPreview();
+          const bal = parseAmt(document.getElementById('starting_balance')?.value || '');
+          if (bal <= 0) {{
+            const firstBal = document.querySelector('#onbAccountsList .acct-bal-inp');
+            if (firstBal) {{ firstBal.focus(); firstBal.setCustomValidity('Enter at least one account balance.'); firstBal.reportValidity(); firstBal.setCustomValidity(''); }}
+            return false;
+          }}
+        }}
         const fields = Array.from(steps[idx].querySelectorAll('input, select, textarea'));
         for (const el of fields) {{
           if (el.type === 'hidden') continue;
@@ -350,9 +482,19 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
       syncModeFields();
 
       if (form) {{
-        form.addEventListener('input', () => saveDraft(!wizard.hidden));
-        form.addEventListener('change', () => saveDraft(!wizard.hidden));
-        form.addEventListener('submit', () => saveDraft(true));
+        form.addEventListener('input', () => {{ syncAccountsTotalAndPreview(); saveDraft(!wizard.hidden); }});
+        form.addEventListener('change', () => {{ syncAccountsTotalAndPreview(); saveDraft(!wizard.hidden); }});
+        form.addEventListener('submit', (ev) => {{
+          syncAccountsTotalAndPreview();
+          const bal = parseAmt(document.getElementById('starting_balance')?.value || '');
+          if (bal <= 0) {{
+            ev.preventDefault();
+            const firstBal = document.querySelector('#onbAccountsList .acct-bal-inp');
+            if (firstBal) {{ firstBal.focus(); firstBal.setCustomValidity('Enter at least one amount.'); firstBal.reportValidity(); firstBal.setCustomValidity(''); }}
+            return;
+          }}
+          saveDraft(true);
+        }});
         form.addEventListener('keydown', (ev) => {{
           if (ev.key === 'Enter' && ev.target.tagName === 'INPUT' && ev.target.type !== 'submit' && current < steps.length - 1) {{
             ev.preventDefault();
@@ -401,10 +543,10 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
       <h1>{e(ui['onb_headline'])}</h1>
       <p class="onb-audience">{e(ui['onb_audience'])}</p>
       <div class="onb-actions">
+        <button type="button" id="startFreshBtn" class="btn-primary">{e(ui['onb_start_fresh'])}</button>
         <form action="/demo/start" method="post" id="onbDemoForm">
-          <button type="submit" class="btn-primary">{e(ui['onb_try_demo'])}</button>
+          <button type="submit" class="btn-secondary">{e(ui['onb_try_demo'])}</button>
         </form>
-        <button type="button" id="startFreshBtn" class="btn-secondary">{e(ui['onb_start_fresh'])}</button>
       </div>
     </section>
 
@@ -511,8 +653,23 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
           <h2 class="wiz-title">{e(ui['onb_step3_title'])}</h2>
           <p class="wiz-sub">{e(ui['onb_step3_sub'])}</p>
           <div class="field" style="margin-top:0;">
-            <label for="starting_balance">{e(ui['onb_balance_label'])}</label>
-            <input id="starting_balance" name="starting_balance" type="text" inputmode="decimal" placeholder="9,000" required>
+            <span class="field-label">Where is your money right now?</span>
+            <input id="starting_balance" name="starting_balance" type="hidden" value="">
+            <input id="accounts_json" name="accounts_json" type="hidden" value="">
+            <div id="onbAccountsList" class="onb-accounts-list">
+              <div class="onb-acct-row">
+                <input type="text" class="acct-name-inp" value="Bank account" placeholder="e.g. HDFC, SBI" aria-label="Account name">
+                <input type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">
+              </div>
+              <div class="onb-acct-row">
+                <input type="text" class="acct-name-inp" value="Cash" placeholder="Cash" aria-label="Account name">
+                <input type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">
+              </div>
+            </div>
+            <div class="onb-accounts-foot">
+              <button type="button" id="addAccountBtn" class="onb-add-acct">+ Add another</button>
+              <span class="onb-total-lbl" id="onbTotalWrap" hidden>Total <strong id="onbTotalBalance">₹0</strong></span>
+            </div>
           </div>
           <div id="onbFixedFields">
             <div class="grid-2 field">
@@ -586,6 +743,10 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
             </div>
           </details>
 
+          <p class="onb-preview-line" id="onbPreview" aria-live="polite" hidden>
+            <span id="onbPreviewText"></span>
+          </p>
+
           <div class="wiz-footer">
             <button type="submit" class="btn-primary">{e(ui['onb_create_ledger'])}</button>
           </div>
@@ -622,6 +783,7 @@ async def submit_onboarding(
     main_problem: str = Form(...),
     resolution_text: str = Form(...),
     starting_balance: str = Form(...),
+    accounts_json: str = Form(default=""),
     cashflow_shape: str = Form(default=""),
     income_pattern: str = Form(default=""),
     saving_style: str = Form(default="save_first"),
@@ -638,12 +800,40 @@ async def submit_onboarding(
     set_aside_target_date: str = Form(default=""),
     display_lang: str = Form(default="en-IN"),
 ) -> RedirectResponse:
-    bal_paise = parse_inr_to_paise(starting_balance)
-    if bal_paise is None:
-        return RedirectResponse(
-            url="/onboarding?step=2&err=Enter+a+valid+starting+balance.",
-            status_code=303,
-        )
+    parsed_accounts: list[tuple[str, str, int]] = []
+    if accounts_json.strip():
+        try:
+            raw_list = json.loads(accounts_json)
+            if isinstance(raw_list, list):
+                for item in raw_list[:10]:
+                    if not isinstance(item, dict):
+                        continue
+                    a_name = str(item.get("name") or "").strip()[:60] or "Account"
+                    low_name = a_name.lower()
+                    raw_type = str(item.get("type") or "").strip()
+                    if raw_type in {"spending", "cash_pocket", "upi_lite_pocket"}:
+                        a_type = raw_type
+                    elif "cash" in low_name:
+                        a_type = "cash_pocket"
+                    elif "lite" in low_name:
+                        a_type = "upi_lite_pocket"
+                    else:
+                        a_type = "spending"
+                    a_bal = parse_inr_to_paise(str(item.get("balance", "0")))
+                    if a_bal is not None and a_bal > 0:
+                        parsed_accounts.append((a_name, a_type, a_bal))
+        except (ValueError, TypeError):
+            parsed_accounts = []
+
+    if parsed_accounts:
+        bal_paise = sum(b for _, _, b in parsed_accounts)
+    else:
+        bal_paise = parse_inr_to_paise(starting_balance)
+        if bal_paise is None:
+            return RedirectResponse(
+                url="/onboarding?step=2&err=Enter+a+valid+starting+balance.",
+                status_code=303,
+            )
     shape = normalize_cashflow_shape(cashflow_shape or income_pattern or "fixed_periodic")
     legacy_pattern = income_pattern.strip() or (
         "irregular" if shape == "irregular" else ("mixed" if shape == "mixed" else "fixed_date")
@@ -722,13 +912,24 @@ async def submit_onboarding(
                 date.today().isoformat(),
             ),
         )
-        conn.execute(
-            """
-            INSERT INTO accounts(id, profile_id, key_hint, display_name, account_type, balance_paise, balance_checked_at, needs_classification)
-            VALUES (?, ?, 'primary', 'Main Account', 'spending', ?, ?, 0)
-            """,
-            (f"{profile_id}-main", profile_id, bal_paise, _now_iso()),
-        )
+        if parsed_accounts:
+            for idx, (a_name, a_type, a_bal) in enumerate(parsed_accounts):
+                key_hint = "primary" if idx == 0 else f"acct-{idx}"
+                conn.execute(
+                    """
+                    INSERT INTO accounts(id, profile_id, key_hint, display_name, account_type, balance_paise, balance_checked_at, needs_classification)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (f"{profile_id}-a{idx}", profile_id, key_hint, a_name, a_type, a_bal, _now_iso()),
+                )
+        else:
+            conn.execute(
+                """
+                INSERT INTO accounts(id, profile_id, key_hint, display_name, account_type, balance_paise, balance_checked_at, needs_classification)
+                VALUES (?, ?, 'primary', 'Main Account', 'spending', ?, ?, 0)
+                """,
+                (f"{profile_id}-main", profile_id, bal_paise, _now_iso()),
+            )
         bind_session_profile(conn, token, profile_id)
         set_display_lang(conn, norm_lang, session_token=token)
         conn.commit()

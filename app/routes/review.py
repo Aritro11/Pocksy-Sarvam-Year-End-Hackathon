@@ -38,6 +38,7 @@ from app.domain.insights import (
 )
 from app.i18n import get_ui_strings
 from app.routes.common import friendly_age, friendly_date, get_session_profile, paise_to_input, topbar, user_avatar_link
+from app.routes.home import _count_open_reviews, _render_grouped_reviews
 from app.ui import ARCH_OVERLAY_SVG, SPARKLE_SVG, category_bar_class, e, render_mini_ring, render_pacing_svg, render_page, upi_row_avatar
 
 router = APIRouter()
@@ -55,6 +56,17 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         accounted = get_money_accounted_for(conn, profile)
         monthly_savings = get_monthly_savings_summary(conn, profile)
         accounts_all = conn.execute("SELECT * FROM accounts WHERE profile_id = ?", (profile["id"],)).fetchall()
+        review_txs = conn.execute(
+            "SELECT * FROM transactions WHERE profile_id = ? AND needs_review_reason IS NOT NULL ORDER BY date_iso DESC, created_at DESC",
+            (profile["id"],),
+        ).fetchall()
+        recent_lookup_rows = conn.execute(
+            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 60",
+            (profile["id"],),
+        ).fetchall()
+        tx_lookup = {str(t["id"]): t for t in recent_lookup_rows}
+        open_review_count = _count_open_reviews(accounts_all, review_txs)
+        reviews_section_html = _render_grouped_reviews(accounts_all, review_txs, ui, tx_lookup)
         spending_accounts = conn.execute(
             "SELECT * FROM accounts WHERE profile_id = ? AND account_type IN ('spending','cash_pocket','upi_lite_pocket') ORDER BY display_name",
             (profile["id"],),
@@ -267,30 +279,43 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         else ""
     )
     goals_manager_html = f"""
-      <div class="section-head" style="margin-top:0;"><h2 class="section-title">Goals &amp; Planned buys</h2><span class="pill">{e(format_inr(unalloc_aside))} free</span></div>
+      <div class="section-head" style="margin-top:0;"><h2 class="section-title">Goals &amp; Planned buys</h2><span class="micro">{e(format_inr(unalloc_aside))} free</span></div>
       {shortfall_note}
-      <div class="group-card">{''.join(goal_items_html) or '<div class="micro pad">Add a savings goal (Laptop ₹5,000) or planned buy (Card reader ₹500).</div>'}{unlock_form}</div>
-      <form action="/review/goals" method="post" class="group-card pad" style="margin-top:10px;">
-        <div class="mono-label" style="margin-bottom:6px;">Add goal or planned buy</div>
+      <div class="flat-list">{''.join(goal_items_html) or '<div class="micro" style="padding:8px 0;">Add a savings goal or planned buy below.</div>'}{unlock_form}</div>
+      <form action="/review/goals" method="post" class="clean-subform" style="margin-top:12px;">
+        <div class="field-label" style="margin-bottom:8px;">Add goal or planned buy</div>
         <div class="grid-2">
-          <input name="name" type="text" placeholder="e.g. Laptop fund" aria-label="Goal name" autocomplete="off" required>
-          <input name="target" type="text" inputmode="decimal" placeholder="₹ target" aria-label="Goal amount" autocomplete="off" required>
+          <div>
+            <label for="g_name">Name</label>
+            <input id="g_name" name="name" type="text" placeholder="Laptop fund" autocomplete="off" required>
+          </div>
+          <div>
+            <label for="g_target">Target (₹)</label>
+            <input id="g_target" name="target" type="text" inputmode="decimal" placeholder="5,000" autocomplete="off" required>
+          </div>
         </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <select name="kind" aria-label="Goal type">
-            <option value="save_goal">Savings goal</option>
-            <option value="planned_buy">Planned buy</option>
-          </select>
-          <select name="priority" aria-label="Priority">
-            <option value="must">Must</option>
-            <option value="want" selected>Want</option>
-            <option value="someday">Someday</option>
-          </select>
+        <div class="grid-2 field">
+          <div>
+            <label for="g_kind">Type</label>
+            <select id="g_kind" name="kind">
+              <option value="save_goal">Savings goal</option>
+              <option value="planned_buy">Planned buy</option>
+            </select>
+          </div>
+          <div>
+            <label for="g_prio">Priority</label>
+            <select id="g_prio" name="priority">
+              <option value="must">Must</option>
+              <option value="want" selected>Want</option>
+              <option value="someday">Someday</option>
+            </select>
+          </div>
         </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <input name="target_date_iso" type="date" aria-label="Target date">
-          <button type="submit" class="btn-secondary" style="min-height:44px;">Add goal</button>
+        <div class="field">
+          <label for="g_date">Target date (optional)</label>
+          <input id="g_date" name="target_date_iso" type="date">
         </div>
+        <button type="submit" class="btn-secondary" style="margin-top:12px;">Add goal</button>
       </form>"""
 
     sw_m = int(monthly_savings["swept_month_paise"])
@@ -567,9 +592,10 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             <button type="submit" class="btn-chip primary">Use this promise</button>
           </form>
         </div>
-        <form action="/promises" method="post" class="group-card pad" id="promiseForm">
+        <form action="/promises" method="post" class="clean-subform" id="promiseForm" style="margin-top:12px;">
+          <div class="field-label" style="margin-bottom:8px;">New promise</div>
           <div class="field" style="margin-top:0;">
-            <label for="promise_type">Promise type</label>
+            <label for="promise_type">Type</label>
             <select id="promise_type" name="rule_type">
               <option value="custom_habit">Daily habit (1-tap check-in)</option>
               <option value="category_cap">Category limit (₹)</option>
@@ -584,8 +610,8 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
           </div>
           <div class="grid-2 field" id="pCatRow" hidden>
             <div>
-              <label for="p_cat">Category / tag</label>
-              <input id="p_cat" name="category" type="text" placeholder="Food, late_night">
+              <label for="p_cat">Category or tag</label>
+              <input id="p_cat" name="category" type="text" placeholder="Food">
             </div>
             <div>
               <label for="p_period">Period</label>
@@ -597,8 +623,8 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             </div>
           </div>
           <div class="field" id="pLimitRow" hidden>
-            <label for="p_limit">₹ amount</label>
-            <input id="p_limit" name="limit" type="text" inputmode="decimal" placeholder="1000">
+            <label for="p_limit">Amount (₹)</label>
+            <input id="p_limit" name="limit" type="text" inputmode="decimal" placeholder="1,000">
           </div>
           <div class="grid-2 field" id="pCountRow" hidden>
             <div>
@@ -610,7 +636,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
               <input id="p_next" name="next_period_target" type="number" min="0" max="100" placeholder="2">
             </div>
           </div>
-          <button type="submit" class="btn-primary" style="margin-top:12px;">Set promise</button>
+          <button type="submit" class="btn-primary" style="margin-top:14px;">Set promise</button>
         </form>"""
 
     past_html = ""
@@ -664,18 +690,9 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
     {notice}
 
-    <div class="twilight-card compact" style="display:flex;align-items:center;gap:14px;">
-      {render_mini_ring(accounted['percent'], size=44, on_dark=False)}
-      <div style="min-width:0;flex:1;">
-        <div class="mono-label" style="color:var(--indigo-800);margin-bottom:2px;">Balance check</div>
-        <div style="font-family:var(--font-display);font-size:20px;font-weight:500;line-height:1.15;color:var(--tx);">{e(acct_title)}</div>
-        <div style="font-size:12px;color:var(--tx-2);margin-top:2px;">{e(acct_sub)}</div>
-      </div>
-    </div>
-
     <div class="tabs-shell">
       <div class="underline-tabs" role="tablist">
-        {_utab("balances", ui["tab_balances"])}
+        {_utab("balances", ui["tab_balances"], open_review_count)}
         {_utab("bills", ui["tab_bills"])}
         {_utab("insights", ui["tab_insights"])}
         {_utab("promise", ui["tab_promise"])}
@@ -684,9 +701,18 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
 
     <div id="pane-balances" class="{_pane('balances')}">
-      <div class="guide-line" style="margin-top:0;">{e(ui['balances_guide'])}</div>
+      <div class="twilight-card compact" style="display:flex;align-items:center;gap:14px;">
+        {render_mini_ring(accounted['percent'], size=44, on_dark=False)}
+        <div style="min-width:0;flex:1;">
+          <div class="field-label" style="margin:0;color:var(--indigo-800);">Balance check</div>
+          <div style="font-family:var(--font-display);font-size:20px;font-weight:500;line-height:1.15;color:var(--tx);">{e(acct_title)}</div>
+          <div style="font-size:12px;color:var(--tx-2);margin-top:2px;">{e(acct_sub)}</div>
+        </div>
+      </div>
+      {reviews_section_html}
+      <div class="guide-line" style="margin-top:{'16px' if reviews_section_html else '0'};">{e(ui['balances_guide'])}</div>
       <form action="/review/balances" method="post">
-        <div class="group-card">{acc_rows}</div>
+        <div class="flat-list">{acc_rows}</div>
         <div class="pool-sum">
           <span>Pooled total</span>
           <strong id="poolSumVal">{e(format_inr(snap['spending_balance_paise']))}</strong>
@@ -702,23 +728,31 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
       {goal_saved_html}
       {goals_manager_html}
 
-      <div class="section-head"><h2 class="section-title">{e(ui['bills_reserved'])}</h2><span class="pill pink">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
-      <div class="group-card">{bills_html}</div>
-      <form action="/review/bills" method="post" class="group-card pad" style="margin-top:10px;">
+      <div class="section-head"><h2 class="section-title">{e(ui['bills_reserved'])}</h2><span class="micro">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
+      <div class="flat-list">{bills_html}</div>
+      <form action="/review/bills" method="post" class="clean-subform" style="margin-top:12px;">
+        <div class="field-label" style="margin-bottom:8px;">Add bill</div>
         <div class="grid-2">
-          <input name="name" type="text" placeholder="Rent, Wi-Fi, or mess" aria-label="Bill name" autocomplete="off" required>
-          <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" aria-label="Bill amount" autocomplete="off" required>
+          <div>
+            <label for="b_name">Name</label>
+            <input id="b_name" name="name" type="text" placeholder="Rent, Wi-Fi, or mess" autocomplete="off" required>
+          </div>
+          <div>
+            <label for="b_amt">Amount (₹)</label>
+            <input id="b_amt" name="amount" type="text" inputmode="decimal" placeholder="500" autocomplete="off" required>
+          </div>
         </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <input name="due_date_iso" type="date" value="{e(default_bill_due)}" aria-label="Bill due date" required>
-          <button type="submit" class="btn-primary" style="min-height:44px;">Add bill</button>
+        <div class="field">
+          <label for="b_due">Due date</label>
+          <input id="b_due" name="due_date_iso" type="date" value="{e(default_bill_due)}" required>
         </div>
+        <button type="submit" class="btn-primary" style="margin-top:12px;">Add bill</button>
       </form>
 
       <details class="opt-extras" style="margin-top:14px;">
         <summary><span>Overall savings target · {e(mode_info['label'])}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
         <div class="micro" style="margin-top:8px;">{e(goal_summary)} — {e(mode_info['note'])}</div>
-        <div class="group-card pad" style="margin-top:8px;">
+        <div class="clean-subform" style="margin-top:8px;">
           {goal_bar_html}
           <form action="/review/goal" method="post" style="margin-top:{'12px' if goal_bar_html else '0'};">
             <div class="grid-2">
@@ -731,27 +765,18 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
                 <input id="goal_target" name="set_aside_target" type="text" inputmode="decimal" value="{e(paise_to_input(target_paise) if target_paise else '')}" placeholder="20000">
               </div>
             </div>
-            <div class="grid-2" style="margin-top:8px;">
-              <div>
-                <label for="goal_date">Target date</label>
-                <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
-              </div>
-              <div style="display:flex;align-items:flex-end;">
-                <button type="submit" class="btn-secondary" style="min-height:44px;width:100%;">Save target</button>
-              </div>
+            <div class="field">
+              <label for="goal_date">Target date</label>
+              <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
             </div>
+            <button type="submit" class="btn-secondary" style="margin-top:12px;">Save target</button>
           </form>
         </div>
       </details>
 
       <details class="opt-extras" style="margin-top:10px;">
-        <summary><span>Saving method &amp; limits</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
-        {budget_style_html}
-      </details>
-
-      <details class="opt-extras" style="margin-top:10px;">
         <summary><span>Past leftover sweeps ({len(sweeps)})</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
-        <div class="group-card" style="margin-top:8px;">{sweeps_html}</div>
+        <div class="flat-list" style="margin-top:8px;">{sweeps_html}</div>
       </details>
     </div>
 
@@ -768,10 +793,10 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
       </div>
 
       <div class="section-head"><h2 class="section-title">By category</h2></div>
-      <div class="group-card pad">{cat_bars}</div>
+      <div class="flat-list" style="padding:4px 0;">{cat_bars}</div>
 
       <div class="section-head"><h2 class="section-title">{e(ui['recurring_title'])}</h2></div>
-      <div class="group-card">{rec_html}</div>
+      <div class="flat-list">{rec_html}</div>
     </div>
 
     <div id="pane-promise" class="{_pane('promise')}">

@@ -43,6 +43,7 @@ from app.domain.parsing import (
     parse_receipt_datetime_checked,
 )
 from app.i18n import get_lang_spec, get_ui_strings
+from app.pip_agent import trigger_proactive_income_suggestion
 from app.routes.common import (
     ALLOWED_EXACT_MIMES,
     ALLOWED_MIME_PREFIXES,
@@ -201,6 +202,10 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
           incAside.value = String(Math.round((a * sfPct) / 100));
         }
         const s = parseFloat((incAside && incAside.value || '0').replace(/,/g, '')) || 0;
+        const wrap = document.getElementById('splitPreviewLine');
+        if (wrap) {
+          wrap.hidden = a <= 0;
+        }
         if (pvAside) pvAside.textContent = '₹' + Math.max(0, Math.round(s)).toLocaleString('en-IN');
         if (pvPool) pvPool.textContent = '₹' + Math.max(0, Math.round(a - s)).toLocaleString('en-IN');
       }
@@ -291,7 +296,6 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
     {topbar(key_warn + user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/capture")}
     <div class="page-head" style="margin-bottom:10px;">
       <h1>{e(ui['add_title'])}</h1>
-      <span class="pill neutral">{e(accounted['label'])}</span>
     </div>
     {notice}
 
@@ -307,7 +311,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
 
     <div id="pane-shot" class="{_pane('shot')}">
       <form action="/share-target" method="post" enctype="multipart/form-data">
-        <label class="drop-label grain" for="receiptFile">
+        <label class="drop-label" for="receiptFile">
           <div class="drop-icon">{scan_svg}</div>
           <span class="drop-title" id="receiptFileName">Choose screenshot or PDF</span>
           <span class="drop-sub">Upload a UPI screenshot or PDF receipt.</span>
@@ -318,11 +322,11 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         </div>
         <button type="submit" class="btn-primary" style="margin-top:12px;">Scan receipt</button>
       </form>
-      <form action="/capture/sample-receipt" method="post" style="margin-top:12px;">
+      <form action="/capture/sample-receipt" method="post" style="margin-top:10px;">
         <button type="submit" class="btn-secondary">{e(ui['try_sample_receipt'])}</button>
       </form>
-      <div class="micro" style="text-align:center;margin-top:7px;">Demo receipt · no personal data.</div>
-      {f'<div class="section-head"><h2 class="section-title">Recent scans</h2></div><div class="group-card">{jobs_html}</div>' if jobs_html else ''}
+      <div class="micro" style="text-align:center;margin-top:8px;">Try a sample receipt with demo data.</div>
+      {f'<div class="section-head"><h2 class="section-title">Recent scans</h2></div><div class="flat-list">{jobs_html}</div>' if jobs_html else ''}
     </div>
 
     <div id="pane-voice" class="{_pane('voice')}">
@@ -331,19 +335,32 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         <div id="micStage" class="mic-stage">
           <span class="pulse-ring r1"></span>
           <span class="pulse-ring r2"></span>
-          <span class="pulse-ring r3"></span>
           <button type="button" id="voiceBtn" class="mic-btn" aria-label="Record voice note">{mic_svg}</button>
         </div>
-        <div class="mono-label" style="color:var(--indigo-800);margin:-6px 0 8px;">Tap to speak · auto-detect</div>
+        <div class="orb-caption">Tap to speak</div>
         <div id="voiceStatus" class="mic-hint">“Aaj auto ko 60, chai 20 aur lunch 140 diya”</div>
       </div>
     </div>
 
     <div id="pane-type" class="{_pane('type')}">
-      {freq_html}
-      <div class="group-card pad">
-        <div class="mono-label" style="margin-bottom:6px;">Quick entry</div>
-        <form action="/capture/manual" method="post">
+      {f'<div style="margin-bottom:14px;"><div class="field-label" style="margin-bottom:6px;">Quick add</div>{freq_html}</div>' if freq_html else ''}
+      <form action="/capture/text" method="post" class="cap-form">
+        <div class="field" style="margin-top:0;">
+          <label for="typedQuickInput">What did you spend?</label>
+          <input id="typedQuickInput" type="text" name="text" placeholder="chai 20, auto 60, canteen 120" required>
+        </div>
+        <div class="chip-row" style="margin-top:10px;">
+          <button type="button" class="btn-chip" data-fill="chai 20, auto 60">chai 20, auto 60</button>
+          <button type="button" class="btn-chip" data-fill="lunch 140">lunch 140</button>
+          <button type="button" class="btn-chip" data-fill="metro ko 45, snacks 30">metro ko 45, snacks 30</button>
+        </div>
+        <div class="micro" style="margin-top:8px;">{e(ui['type_guide'])}</div>
+        <button type="submit" class="btn-primary" style="margin-top:14px;">Preview</button>
+      </form>
+
+      <details class="opt-extras" style="margin-top:18px;">
+        <summary><span>Enter manually</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        <form action="/capture/manual" method="post" class="cap-form" style="margin-top:12px;">
           <div class="grid-2">
             <div>
               <label for="man_amt">Amount (₹)</label>
@@ -375,31 +392,17 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
             <label for="man_acc">Account</label>
             <select id="man_acc" name="account_id">{manual_acc_opts}</select>
           </div>
-          <button type="submit" class="btn-primary" style="margin-top:14px;">Save entry</button>
+          <button type="submit" class="btn-secondary" style="margin-top:14px;">Save entry</button>
         </form>
-      </div>
-
-      <div class="or-line">Or type naturally</div>
-      <div class="group-card pad">
-        <div class="guide-line" style="margin-top:0;">{e(ui['type_guide'])}</div>
-        <form action="/capture/text" method="post">
-          <input id="typedQuickInput" type="text" name="text" placeholder="chai 20, auto 60, canteen 120" required>
-          <div class="chip-row" style="margin-top:11px;">
-            <button type="button" class="btn-chip" data-fill="chai 20, auto 60">chai 20, auto 60</button>
-            <button type="button" class="btn-chip" data-fill="lunch 140">lunch 140</button>
-            <button type="button" class="btn-chip" data-fill="metro ko 45, snacks 30">metro ko 45, snacks 30</button>
-          </div>
-          <button type="submit" class="btn-secondary" style="margin-top:14px;">Preview</button>
-        </form>
-      </div>
+      </details>
     </div>
 
     <div id="pane-csv" class="{_pane('csv')}">
       <div class="guide-line" style="margin-top:2px;">Duplicates merge automatically.</div>
       <form action="/capture/statement" method="post" enctype="multipart/form-data">
-        <label class="drop-label warm grain" for="csvFile">
-          <div class="drop-icon warm">{csv_svg}</div>
-          <span class="drop-title" id="csvFileName">Choose bank or card CSV</span>
+        <label class="drop-label" for="csvFile">
+          <div class="drop-icon">{csv_svg}</div>
+          <span class="drop-title" id="csvFileName">Bank or card CSV</span>
           <span class="drop-sub">HDFC, SBI, ICICI, Axis, Kotak, or Slice.</span>
         </label>
         <input id="csvFile" class="file-hidden" type="file" name="statement" data-file-label="csvFileName" accept=".csv,text/csv" required>
@@ -408,9 +411,9 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
 
       <div class="or-line">Or PDF statement</div>
       <form action="/capture/pdf-statement" method="post" enctype="multipart/form-data">
-        <label class="drop-label sage grain" for="pdfStmtFile" style="padding:20px 16px;">
-          <div class="drop-icon sage" style="width:44px;height:44px;border-radius:14px;">{csv_svg}</div>
-          <span class="drop-title" id="pdfStmtFileName">Choose PDF statement</span>
+        <label class="drop-label" for="pdfStmtFile" style="padding:20px 16px;">
+          <div class="drop-icon" style="width:42px;height:42px;">{csv_svg}</div>
+          <span class="drop-title" id="pdfStmtFileName">PDF statement</span>
           <span class="drop-sub">Auto-checks totals.</span>
         </label>
         <input id="pdfStmtFile" class="file-hidden" type="file" name="statement_pdf" data-file-label="pdfStmtFileName" accept="application/pdf" required>
@@ -420,7 +423,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
 
     <div id="pane-income" class="{_pane('income')}">
       <div class="guide-line" style="margin-top:2px;">{e(inflow_hint)}</div>
-      <form action="/capture/income" method="post" class="group-card pad">
+      <form action="/capture/income" method="post" class="cap-form">
         <div class="grid-2">
           <div>
             <label for="inc_amt">Amount (₹)</label>
@@ -431,10 +434,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
             <input id="inc_aside" name="set_aside_add" type="text" inputmode="decimal" placeholder="0">
           </div>
         </div>
-        <div class="split-preview">
-          <div><div class="mono-label">{e(ui['set_aside'])}</div><strong id="pvAside">₹0</strong></div>
-          <div><div class="mono-label">To spending balance</div><strong id="pvPool" style="color:var(--green-700);">₹0</strong></div>
-        </div>
+        <p id="splitPreviewLine" class="onb-preview-line" style="margin-top:10px;" hidden><strong id="pvPool">₹0</strong> to spending · <span id="pvAside">₹0</span> set aside</p>
         <div class="field">
           <label for="inc_src">Source</label>
           <input id="inc_src" name="source_label" type="text" placeholder="Allowance, salary, or client" required>
@@ -447,17 +447,24 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
       </form>
 
       <div class="section-head"><h2 class="section-title">{e(ui['pending_invoices'])}</h2></div>
-      <div class="micro" style="margin-bottom:6px;">Counts once marked received.</div>
-      {f'<div class="group-card">{inv_html}</div>' if inv_html else '<div class="group-card pad micro">No pending invoices.</div>'}
-      <form action="/capture/invoice" method="post" class="group-card pad" style="margin-top:10px;">
+      {f'<div class="flat-list">{inv_html}</div>' if inv_html else '<div class="micro" style="margin-bottom:8px;">No pending invoices.</div>'}
+      <form action="/capture/invoice" method="post" class="clean-subform" style="margin-top:12px;">
+        <div class="field-label" style="margin-bottom:8px;">Add invoice</div>
         <div class="grid-2">
-          <input name="client_name" type="text" placeholder="Client or source" aria-label="Client or source" required>
-          <input name="amount" type="text" inputmode="decimal" placeholder="₹ amount" aria-label="Invoice amount" required>
+          <div>
+            <label for="inv_src">Client or source</label>
+            <input id="inv_src" name="client_name" type="text" placeholder="Design gig" required>
+          </div>
+          <div>
+            <label for="inv_amt">Amount (₹)</label>
+            <input id="inv_amt" name="amount" type="text" inputmode="decimal" placeholder="5,000" required>
+          </div>
         </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <input name="expected_date_iso" type="date" value="{e(default_due)}" aria-label="Expected date" required>
-          <button type="submit" class="btn-secondary" style="min-height:44px;">Add invoice</button>
+        <div class="field">
+          <label for="inv_due">Expected date</label>
+          <input id="inv_due" name="expected_date_iso" type="date" value="{e(default_due)}" required>
         </div>
+        <button type="submit" class="btn-secondary" style="margin-top:12px;">Add invoice</button>
       </form>
     </div>
     """
@@ -1096,7 +1103,16 @@ async def capture_income(
             date_changed = True
         if was_overdue or date_changed or aside_paise > 0:
             recalculate_today_snapshot(conn, str(profile["id"]))
+        lang = get_active_display_lang(conn, profile)
         conn.commit()
+        if aside_paise == 0:
+            await trigger_proactive_income_suggestion(
+                conn,
+                profile,
+                income_paise=amt_paise,
+                source_label=source_label.strip() or "Income",
+                display_lang=lang,
+            )
     return RedirectResponse(
         url=f"/?msg=saved&undo_tx={res['tx_id']}&logged_amt=+{format_inr(amt_paise)}",
         status_code=303,

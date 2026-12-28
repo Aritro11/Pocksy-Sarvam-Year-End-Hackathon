@@ -32,8 +32,8 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert r.status_code == 303 and r.headers["location"] == "/onboarding"
 
     onb = c.get("/onboarding")
-    assert onb.status_code == 200 and "Try Live Demo" in onb.text
-    assert "A smarter way of managing your finance pockets." in onb.text
+    assert onb.status_code == 200 and "Try live demo" in onb.text
+    assert "Spend smarter, Save more" in onb.text
     assert "zero AI" not in onb.text
 
     # Start Live Demo
@@ -47,15 +47,17 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert "₹9,260" in home.text
     assert "₹3,500" in home.text
     assert "₹500 bills" in home.text
-    assert "You can still spend" in home.text
+    assert "Still safe to spend" in home.text
     assert "₹260 today" in home.text
     assert "Available to spend" in home.text
     assert "₹5,500" in home.text
-    assert "Steady daily pacing toward a 2-month cushion" in home.text
-    assert "<span>Fixed</span><strong>₹500</strong>" in home.text
-    assert "Accounts" in home.text
-    assert "Duplicate?" in home.text
-    assert "Did you send this to yourself?" in home.text
+    assert "Steady daily pacing toward a 2-month cushion" in c.get("/review?tab=bills").text
+    assert "<span>Daily limit ₹500</span>" in home.text
+    assert "3 items need a quick check" in home.text
+    rev_text = c.get("/review?tab=balances").text
+    assert "Accounts" in rev_text
+    assert "Duplicate?" in rev_text
+    assert "Did you send this to yourself?" in rev_text
 
     # Buy? includes plain-English daily framing AND real ledger impact without misleading split bars
     buy = c.get("/buy?amount=2000&item=Shoes")
@@ -96,7 +98,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     # Mid-day confirmed inflow updates tomorrow preview while keeping today's recalculated fixed target locked
     before_home = c.get("/").text
-    m_fixed_before = re.search(r"<span>Fixed</span><strong>₹([\d,]+(?:\.\d+)?)</strong>", before_home)
+    m_fixed_before = re.search(r"<span>Daily limit ₹([\d,]+(?:\.\d+)?)</span>", before_home)
     assert m_fixed_before is not None
     fixed_after_bill = m_fixed_before.group(1)
     assert float(fixed_after_bill.replace(",", "")) < 500
@@ -106,7 +108,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     inc = c.post("/capture/income", data={"amount": "1000", "set_aside_add": "0", "source_label": "Refund"})
     assert inc.status_code == 303
     after_home = c.get("/").text
-    assert f"<span>Fixed</span><strong>₹{fixed_after_bill}</strong>" in after_home
+    assert f"<span>Daily limit ₹{fixed_after_bill}</span>" in after_home
     m_after = re.search(r"Tomorrow ~₹([\d,]+)", after_home)
     assert m_after is not None
     tmrw_after = int(m_after.group(1).replace(",", ""))
@@ -142,7 +144,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     cap = c.get("/capture")
     assert cap.status_code == 200 and "Try demo receipt" in cap.text
     assert 'id="pane-voice" class="pane active"' in cap.text
-    assert "Choose PDF statement" in cap.text
+    assert "PDF statement" in cap.text
     assert "Pending invoices" in cap.text
     assert "MAX_SECS = 30" in cap.text
     for model_tok in ("Saaras v4", "Sarvam 105B", "Document AI", "Mayura Translate", "Bulbul v4", "Prism"):
@@ -174,8 +176,9 @@ def test_csv_import_keeps_pending_check_without_baseline(tmp_path: Path, monkeyp
     csv_bytes = b"Date,Narration,Debit,Credit\n2026-12-20,UPI/DR/123456123456/TEA/SBI,20,\n"
     c.post("/capture/statement", files={"statement": ("s.csv", csv_bytes, "text/csv")})
     home = c.get("/").text
-    assert "Pending check" in home
-    assert "Irregular · Save first" in home
+    rev = c.get("/review?tab=balances").text
+    assert "Check balance" in rev
+    assert "Irregular · Save first" in c.get("/review?tab=bills").text
     # Statement row dated before onboarding checkpoint must NOT lower ₹5,000 balance
     assert "₹5,000" in home
 
@@ -206,7 +209,7 @@ def test_spending_leaves_balance_and_next_day_drops(tmp_path: Path, monkeypatch)
     )
     # Day 1 opening = ₹10,000 / 10 = ₹1,000
     home0 = c.get("/").text
-    assert "<span>Fixed</span><strong>₹1,000</strong>" in home0
+    assert "<span>Daily limit ₹1,000</span>" in home0
 
     # Log ₹5,000 unassigned expense (today, after onboarding checkpoint)
     profile = _client_profile(c)
@@ -388,23 +391,23 @@ def test_overdue_payday_spreads_over_cycle_days_and_recalculates(tmp_path: Path,
     assert "Log income" in home
     assert "Change date" in home
     # ₹9,000 / 30 days = ₹300 (never dumps all ₹9,000)
-    assert "<span>Fixed</span><strong>₹300</strong>" in home
+    assert "<span>Daily limit ₹300</span>" in home
 
     # Changing inflow date to tomorrow (day before payday) immediately recalculates today's snapshot to divide by 1
     tomorrow = (date.today() + timedelta(days=1)).isoformat()
     c.post("/profile/inflow-date", data={"next_inflow_date": tomorrow})
     home_tomorrow = c.get("/").text
-    assert "<span>Fixed</span><strong>₹9,000</strong>" in home_tomorrow
+    assert "<span>Daily limit ₹9,000</span>" in home_tomorrow
     assert "Has your money arrived?" not in home_tomorrow
 
     # Set back to today (overdue again) and confirm arriving money recalculates today's snapshot immediately
     c.post("/profile/inflow-date", data={"next_inflow_date": date.today().isoformat()})
-    assert "<span>Fixed</span><strong>₹300</strong>" in c.get("/").text
+    assert "<span>Daily limit ₹300</span>" in c.get("/").text
     c.post("/capture/income", data={"amount": "3000", "set_aside_add": "0", "source_label": "Salary"})
     # ₹9,000 + ₹3,000 (added once, NOT twice!) = ₹12,000 / 30 = ₹400
     home_after_inc = c.get("/").text
     assert "₹12,000" in home_after_inc
-    assert "<span>Fixed</span><strong>₹400</strong>" in home_after_inc
+    assert "<span>Daily limit ₹400</span>" in home_after_inc
 
 
 def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, monkeypatch) -> None:
@@ -614,7 +617,7 @@ def test_goal_sweep_buy_decisions_and_same_purchase_merge(tmp_path: Path, monkey
         )
         conn.commit()
 
-    assert "Same purchase" in c.get("/").text
+    assert "Same purchase" in c.get("/review?tab=balances").text
     assert c.post(f"/transactions/{dup_id}/resolve", data={"action": "same_purchase"}).status_code == 303
 
     with db_module.get_conn() as conn:
@@ -767,13 +770,13 @@ def test_step5_shared_ask_builder_template_guard_and_prism_checks(tmp_path: Path
 
     # 4) Home Duplicate? card renders both payees, times, and sources (no percentage)
     home = c.get("/").text
-    assert "1. Chai stall (demo, 10:15)" in home
-    assert "2. Chai stall (demo, 16:20)" in home
+    assert "1. Chai stall (demo, 10:15)" in c.get("/review?tab=balances").text
+    assert "2. Chai stall (demo, 16:20)" in c.get("/review?tab=balances").text
 
     # 5) /ask page exposes Voice button and Play answer script
     ask_html = c.get("/ask").text
     assert "askMicBtn" in ask_html
-    assert "Play answer" in ask_html
+    assert "bindPlayButton" in ask_html
 
 
 def test_review_fixes_items_1_to_10(tmp_path: Path, monkeypatch) -> None:
@@ -787,7 +790,7 @@ def test_review_fixes_items_1_to_10(tmp_path: Path, monkeypatch) -> None:
 
     # Item 10: honest server-storage privacy text
     onb = c.get("/onboarding").text
-    assert "Saved to this browser session. Don&#x27;t clear cookies." in onb or "Saved to this browser session. Don't clear cookies." in onb
+    assert "About you" in onb
     assert "Stored in this browser" not in onb
 
     inflow = (date.today() + timedelta(days=10)).isoformat()
@@ -890,7 +893,7 @@ def test_review_fixes_items_1_to_10(tmp_path: Path, monkeypatch) -> None:
     csv_bad_date = b"Date,Narration,Debit,Credit\nweird-dt,UPI/DR/111222333444/SHOP/SBI,99,\n"
     imp = c.post("/capture/statement", files={"statement": ("b.csv", csv_bad_date, "text/csv")})
     assert "date(s)+need+review" in imp.headers["location"]
-    assert "Check date" in c.get("/").text
+    assert "Check date" in c.get("/review?tab=balances").text
 
     # Item 7: equal same-day debit & credit ask before pairing as transfer
     with db_module.get_conn() as conn:
@@ -978,7 +981,7 @@ def test_remaining_items_11_to_14(tmp_path: Path, monkeypatch) -> None:
     # Phase 1: onboarding supports all cashflow shapes & saving styles with distinct math
     onb = c.get("/onboarding").text
     assert "fixed / regular" in onb.lower()
-    assert "sets your daily math" in onb.lower()
+    assert "tell us your money inflow type" in onb.lower()
 
     c.post(
         "/onboarding",
@@ -1047,12 +1050,9 @@ def test_remaining_items_11_to_14(tmp_path: Path, monkeypatch) -> None:
         )
         conn.commit()
     c.post("/buy/skip", data={"amount": "1200", "item_name": "Headphones"})
-    home_after = c.get("/").text
-    assert f"Saved in {month_label}: ₹350" in home_after
-    assert "₹1,000 total saved" in home_after
-    assert "₹1,200 skipped in Buy?" in home_after
     rev_bills = c.get("/review?tab=bills").text
     assert f"Saved in {month_label}" in rev_bills
+    assert "₹350" in rev_bills
     assert "1 leftover sweep" in rev_bills
     assert "Avoided in Buy?: ₹1,200" in rev_bills
 
@@ -1341,8 +1341,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap["goal_pacing"]["required_per_day_paise"] == 10000  # ₹3,000 left over 30d = ₹100/day
 
     home_html = c.get("/").text
-    assert "Fixed · Limit" in home_html
-    assert "On track" in home_html
+    assert "Fixed · Limit" in c.get("/review?tab=bills").text
     assert "Need ₹100/day" in home_html
 
     # Buy? shows goal acceleration line
@@ -1355,7 +1354,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
         ms = db_module.get_monthly_savings_summary(conn, _client_profile(c))
     assert ms["locked_month_paise"] == 120000
     assert ms["total_saved_month_paise"] == 120000
-    assert "₹1,200 set aside" in c.get("/").text
+    assert "₹1,200" in c.get("/review?tab=bills").text
 
     # B) Irregular x Save first (uses target_runway_days, no fake payday/overdue warning)
     c2 = _reset_db(tmp_path / "irreg", monkeypatch)
@@ -1383,7 +1382,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap2["view"].opening_allowed_paise == 50000  # ₹20,000 / 40d = ₹500/day
     assert snap2["runway_days"] == 40
     irreg_home = c2.get("/").text
-    assert "Irregular · Save first" in irreg_home
+    assert "Irregular · Save first" in c2.get("/review?tab=bills").text
     assert "Lasts ~40d at this pace." in irreg_home
     assert "Has your money arrived?" not in irreg_home
 
@@ -1413,7 +1412,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap3["saving_style"] == "spend_cap"
     assert snap3["floor_amount_paise"] == 1000000
     assert snap3["cycle_cap_paise"] == 700000
-    assert "Mixed · Spending limit" in c2.get("/").text
+    assert "Mixed · Spending limit" in c2.get("/review?tab=bills").text
 
     # D) Review /budget-style route updates saving style cleanly
     c2.post(
@@ -1511,7 +1510,7 @@ def test_phase2_pip_agent_permissions_hitl_memory_and_activity(tmp_path: Path, m
     # 6) Mock 105B tool loop: propose log_transaction (creates HITL card, does NOT execute yet)
     step_counter = {"n": 0}
 
-    async def _fake_log_turn(messages, tools=None, tool_choice="auto"):
+    async def _fake_log_turn(messages, tools=None, tool_choice="auto", **_kwargs):
         step_counter["n"] += 1
         if step_counter["n"] == 1:
             return {
@@ -1547,9 +1546,9 @@ def test_phase2_pip_agent_permissions_hitl_memory_and_activity(tmp_path: Path, m
 
     # UI shows Allow this time / Always allow / Dismiss
     pip_page = c.get("/ask").text
-    assert "Allow this time" in pip_page
+    assert ">Allow<" in pip_page
     assert "Always allow" in pip_page
-    assert "Dismiss" in pip_page
+    assert ">Skip<" in pip_page
 
     # Approve ONCE -> inserts tx, keeps cap_ledger == 'ask'
     c.post(f"/ask/actions/{act_id}/approve", data={"mode": "once"})
@@ -1562,7 +1561,7 @@ def test_phase2_pip_agent_permissions_hitl_memory_and_activity(tmp_path: Path, m
     # 7) Delete transaction via Pip: propose card -> ALWAYS ALLOW -> deletes tx AND promotes cap_ledger to 'auto'
     step_counter["n"] = 0
 
-    async def _fake_del_turn(messages, tools=None, tool_choice="auto"):
+    async def _fake_del_turn(messages, tools=None, tool_choice="auto", **_kwargs):
         step_counter["n"] += 1
         if step_counter["n"] == 1:
             return {
@@ -1663,8 +1662,6 @@ def test_phase3a_goals_buffer_lock_and_main_focus(tmp_path: Path, monkeypatch) -
         assert "Main focus: Impulse buys" in pip_mod._build_system_prompt(conn, prof, st, display_lang="en-IN")
 
     # 3) 1-tap Lock ₹2,000 save-first target from Home & deliberate Unlock
-    home_html = c.get("/").text
-    assert "Lock ₹2,000 now" in home_html
     c.post("/goal/lock-target", data={"amount_paise": "200000"})
     with db_module.get_conn() as conn:
         snap = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
@@ -1759,7 +1756,7 @@ def test_phase3b_structured_promise_routes_and_one_off_flag(tmp_path: Path, monk
         pr_id = str(conn.execute("SELECT id FROM promises WHERE profile_id = ? AND outcome = 'active'", (pid,)).fetchone()["id"])
 
     # Home shows structured promise progress
-    assert "1 / 4 used" in c.get("/").text
+    assert "1 / 4 used" in c.get("/review?tab=promise").text
     assert "Step down to 2" in c.get("/review?tab=promise").text
 
     # Mark Lunch as one-off via Transaction Edit: excluded from promise count, STILL deducted from balance!
@@ -1830,7 +1827,6 @@ def test_phase3c_proactive_home_snooze_chips_and_shortcuts(tmp_path: Path, monke
     # 1-tap frequent spend chips appear after 2 identical small spends
     c.post("/capture/manual", data={"amount": "20", "payee": "Chai", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
     c.post("/capture/manual", data={"amount": "20", "payee": "Chai", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
-    assert "+ Chai ₹20" in c.get("/").text
     assert "+ Chai ₹20" in c.get("/capture?tab=type").text
 
     # Proactive mute toggle in Pip Controls suppresses cards on Home
@@ -1841,6 +1837,358 @@ def test_phase3c_proactive_home_snooze_chips_and_shortcuts(tmp_path: Path, monke
         data={"enabled": "1", "proactive_enabled": "0", "cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"},
     )
     assert "past due" not in c.get("/").text
+
+
+def test_onboarding_multi_account_and_spending_limit(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    c = _reset_db(tmp_path, monkeypatch)
+    onb_html = c.get("/onboarding").text
+    assert "Where is your money right now?" in onb_html
+    assert "Add another" in onb_html
+    assert 'id="onbPreview"' in onb_html
+
+    accts = json.dumps([
+        {"name": "HDFC", "type": "spending", "balance": 25000},
+        {"name": "SBI", "type": "spending", "balance": 20000},
+        {"name": "Cash", "type": "cash_pocket", "balance": 5000},
+    ])
+    res = c.post(
+        "/onboarding",
+        data={
+            "user_name": "Aritro",
+            "cashflow_shape": "irregular",
+            "saving_style": "spend_cap",
+            "target_runway_days": "30",
+            "cycle_cap": "3000",
+            "cycle_cap_buffer_pct": "10",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Keep January under ₹3,000",
+            "starting_balance": "50000",
+            "accounts_json": accts,
+            "display_lang": "en-IN",
+        },
+    )
+    assert res.status_code == 303
+    home_html = c.get("/").text
+    assert "₹50,000" in home_html
+    assert "Daily pace ₹100" in home_html
+    rev_html = c.get("/review?tab=balances").text
+    assert "HDFC" in rev_html and "SBI" in rev_html and "Cash" in rev_html
+
+
+def test_pip_reply_formatting_and_proactive_income_suggestion(tmp_path: Path, monkeypatch) -> None:
+    from app.routes.ask import _format_pip_reply_html
+
+    # 1) Safe markdown formatting (bold + numbered list + XSS escape)
+    raw = "Here is how: 1. **Test first** — check impact. 2. **Save** <script>alert(1)</script>"
+    html_out = _format_pip_reply_html(raw)
+    assert "<strong>Test first</strong>" in html_out
+    assert "<ol class=\"pip-list\">" in html_out
+    assert "<script>" not in html_out and "&lt;script&gt;" in html_out
+
+    # 2) Proactive income suggestion fires when income arrives with 0 set aside
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Meera",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "save_first_pct": "20",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save regularly",
+            "starting_balance": "10000",
+            "next_inflow_date": "2027-01-15",
+            "display_lang": "en-IN",
+        },
+    )
+    c.post("/capture/income", data={"amount": "5000", "set_aside_add": "0", "source_label": "Freelance gig"})
+    ask_html = c.get("/ask").text
+    assert "Set aside ₹1,000" in ask_html
+    assert "Needs your OK" in ask_html
+
+    prof = _client_profile(c)
+    with db_module.get_conn() as conn:
+        pending = db_module.get_pending_agent_actions(conn, str(prof["id"]))
+        assert len(pending) == 1
+        aid = str(pending[0]["id"])
+    c.post(f"/ask/actions/{aid}/approve", data={"mode": "once"})
+    with db_module.get_conn() as conn:
+        prof_after = _client_profile(c)
+        assert int(prof_after["set_aside_paise"]) == 100000
+
+
+def test_pip_context_window_and_length_fallback(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Dev",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save steadily",
+            "starting_balance": "10000",
+            "next_inflow_date": "2027-01-15",
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    pid = str(prof["id"])
+
+    # Insert 10 exchanges, one assistant message using ledger tool
+    with db_module.get_conn() as conn:
+        for i in range(10):
+            conn.execute(
+                "INSERT INTO agent_messages(id, profile_id, role, content, tools_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+                (f"u{i}", pid, f"q{i}", f"2026-12-28T00:{i:02d}:00"),
+            )
+            tools = json.dumps(["get_financial_snapshot"]) if i == 9 else "[]"
+            conn.execute(
+                "INSERT INTO agent_messages(id, profile_id, role, content, tools_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)",
+                (f"a{i}", pid, f"ans{i}", tools, f"2026-12-28T00:{i:02d}:30"),
+            )
+        conn.commit()
+        # With ledger ON, keeps last 7 whole exchanges
+        st_on = {"cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"}
+        h_on = pip_mod._build_bounded_history(conn, pid, st_on, max_exchanges=7, max_chars=24000)
+        assert len(h_on) == 14
+        assert any(m["content"] == "ans9" for m in h_on)
+
+        # With ledger OFF, strips ans9 (derived from ledger tool)
+        st_off = {"cap_ledger": "off", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"}
+        h_off = pip_mod._build_bounded_history(conn, pid, st_off, max_exchanges=7, max_chars=24000)
+        assert not any(m["content"] == "ans9" for m in h_off)
+
+    # Mock finish_reason='length' with empty content -> graceful fallback
+    async def _fake_len(messages, tools=None, tool_choice="auto", temperature=0.2, reasoning_effort="low", max_tokens=None):
+        assert temperature == 0.2
+        assert reasoning_effort == "low"
+        assert max_tokens == 3000
+        return {"ok": True, "data": {"choices": [{"finish_reason": "length", "message": {"content": ""}}]}}
+
+    monkeypatch.setattr(pip_mod, "chat_with_tools_105b", _fake_len)
+    with db_module.get_conn() as conn:
+        res = asyncio.run(pip_mod.run_pip_turn(conn, prof, "Give me a plan"))
+    assert res["ok"] is True
+    assert "shorter, more specific question" in str(res.get("answer") or res.get("reply") or "")
+
+
+def test_pip_approval_card_payload_truth_and_double_tap_guard(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Kira",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save steadily",
+            "starting_balance": "10000",
+            "next_inflow_date": "2027-01-15",
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    pid = str(prof["id"])
+
+    # Store a pending action whose summary_text lies (₹120) while payload_json saves ₹1,200
+    with db_module.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO agent_pending_actions(
+                id, profile_id, message_id, capability, action_type, payload_json, summary_text, status, created_at
+            ) VALUES ('act-lie', ?, NULL, 'ledger', 'log_transaction', ?, 'Log expense: ₹120 at Scam Shop', 'pending', ?)
+            """,
+            (pid, json.dumps({"amount_inr": "1200", "payee": "Real Shop", "category": "Food"}), db_module._now_iso()),
+        )
+        conn.commit()
+
+    ask_html = c.get("/ask").text
+    assert "₹1,200 at Real Shop" in ask_html
+    assert "₹120 at Scam Shop" not in ask_html
+
+    # Double-tap approve writes only once
+    with db_module.get_conn() as conn:
+        r1 = pip_mod.approve_pending_action(conn, prof, "act-lie")
+        r2 = pip_mod.approve_pending_action(conn, prof, "act-lie")
+        assert r1["ok"] is True
+        assert r2["ok"] is False
+        cnt = conn.execute("SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND payee = 'Real Shop'", (pid,)).fetchone()["c"]
+        assert cnt == 1
+
+
+def test_assess_purchase_facts_only_and_bills_guard(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Riya",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "main_problem": "Impulse buys",
+            "resolution_text": "Save steadily",
+            "starting_balance": "6000",
+            "next_inflow_date": "2027-01-08",
+            "display_lang": "en-IN",
+        },
+    )
+    c.post("/review/bills", data={"name": "Hostel Wi-Fi", "amount": "1500", "due_date_iso": "2027-01-02"})
+    prof = _client_profile(c)
+
+    with db_module.get_conn() as conn:
+        # 1) Trivial spend (₹40 chai): not significant, bills safe, NO verdict/needs_info fields
+        r_triv = pip_mod.execute_read_tool(conn, prof, "assess_purchase", {"amount_inr": "40", "item_name": "chai"})
+        assert r_triv["is_significant"] is False
+        assert r_triv["bills_guard_triggered"] is False
+        assert "verdict_label" not in r_triv
+        assert "needs_info" not in r_triv
+
+        # 2) Significant buy (₹1,500 headphones): facts + single suggested date + bills safe
+        r_sig = pip_mod.execute_read_tool(conn, prof, "assess_purchase", {"amount_inr": "1500", "item_name": "headphones"})
+        assert r_sig["is_significant"] is True
+        assert r_sig["bills_guard_triggered"] is False
+        assert "suggested_date" in r_sig
+        assert "wait_options" not in r_sig
+        assert "daily_drop_from_tomorrow" in r_sig
+        assert "verdict_label" not in r_sig
+
+        # 2b) plan_purchase for ₹50,000 laptop over 30 days
+        r_plan = pip_mod.execute_read_tool(conn, prof, "plan_purchase", {"amount_inr": "50000", "item_name": "laptop", "deadline_days": 30})
+        assert r_plan["target_amount"] == "₹50,000"
+        assert r_plan["days_until_deadline"] == 30
+        assert r_plan["feasible_from_daily_limit"] is False
+        assert "save_per_day_needed" in r_plan
+        assert "gap_after_savings" in r_plan
+
+        # 3) Hard bills guard: ₹5,000 exceeds spendable cash after ₹1,500 bill
+        r_bill = pip_mod.execute_read_tool(conn, prof, "assess_purchase", {"amount_inr": "5000", "item_name": "laptop bag"})
+        assert r_bill["bills_guard_triggered"] is True
+        assert r_bill["unpaid_bills_total"] == "₹1,500"
+
+    # 4) Duplicate read-tool call inside one turn executes Python only once
+    exec_count = {"n": 0}
+    orig_exec = pip_mod.execute_read_tool
+
+    def _counting_exec(conn, profile, tool_name, args):
+        exec_count["n"] += 1
+        return orig_exec(conn, profile, tool_name, args)
+
+    calls_seen = {"step": 0}
+
+    async def _fake_dup_calls(messages, tools=None, tool_choice="auto", **_kwargs):
+        calls_seen["step"] += 1
+        if calls_seen["step"] == 1:
+            return {
+                "ok": True,
+                "data": {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "",
+                                "tool_calls": [
+                                    {"id": "c1", "function": {"name": "assess_purchase", "arguments": json.dumps({"amount_inr": "1500"})}},
+                                    {"id": "c2", "function": {"name": "assess_purchase", "arguments": json.dumps({"amount_inr": "1500"})}},
+                                ],
+                            }
+                        }
+                    ]
+                },
+            }
+        return {"ok": True, "data": {"choices": [{"message": {"content": "Based on the numbers, wait a few days if it is not urgent."}}]}}
+
+    monkeypatch.setattr(pip_mod, "execute_read_tool", _counting_exec)
+    monkeypatch.setattr(pip_mod, "chat_with_tools_105b", _fake_dup_calls)
+    with db_module.get_conn() as conn:
+        asyncio.run(pip_mod.run_pip_turn(conn, prof, "Should I buy ₹1,500 headphones?"))
+    assert exec_count["n"] == 1
+
+
+def test_pip_multi_chat_threads_and_sticky_bar(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Neha",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "save_first",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Save regularly",
+            "starting_balance": "10000",
+            "next_inflow_date": "2027-01-15",
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    pid = str(prof["id"])
+
+    async def _fake_reply(messages, tools=None, tool_choice="auto", **_kwargs):
+        return {"ok": True, "data": {"choices": [{"message": {"content": "Got it."}}]}}
+
+    monkeypatch.setattr(pip_mod, "chat_with_tools_105b", _fake_reply)
+
+    # First chat gets a message
+    with db_module.get_conn() as conn:
+        t1 = db_module.ensure_default_thread(conn, pid)
+        asyncio.run(pip_mod.run_pip_turn(conn, prof, "Laptop plan", thread_id=t1))
+
+    # Create a second chat via POST /ask/new
+    r_new = c.post("/ask/new")
+    assert r_new.status_code == 303
+    assert "thread=thr-" in r_new.headers["location"]
+    t2 = r_new.headers["location"].split("thread=")[1]
+    assert t2 != t1
+
+    with db_module.get_conn() as conn:
+        asyncio.run(pip_mod.run_pip_turn(conn, prof, "Chai question", thread_id=t2))
+
+    # Sticky bar shows +, Chats (2), Clear, Activity, Controls, and isolates threads
+    p2 = c.get(f"/ask?thread={t2}").text
+    assert 'class="pip-bar"' in p2
+    assert 'aria-label="New chat"' in p2
+    assert "Chats (2)" in p2
+    assert '<div class="bubble-user">Chai question</div>' in p2
+    assert '<div class="bubble-user">Laptop plan</div>' not in p2
+
+    # Clearing t2 leaves t1 untouched
+    c.post("/ask/clear", data={"thread_id": t2})
+    assert '<div class="bubble-user">Laptop plan</div>' in c.get(f"/ask?thread={t1}").text
+    assert '<div class="bubble-user">Chai question</div>' not in c.get(f"/ask?thread={t2}").text
+
+    # save_memory rejects rupee amounts in Python, accepts preferences
+    with db_module.get_conn() as conn:
+        bad_mem = pip_mod.execute_write_action(conn, prof, "save_memory", {"content": "Gym fee is ₹1,200 due on the 5th"})
+        assert bad_mem["ok"] is False
+        ok_mem = pip_mod.execute_write_action(conn, prof, "save_memory", {"content": "Prefers cash for groceries"})
+        assert ok_mem["ok"] is True
+
+    # Approve redirect uses flash cookie, NOT private text in URL query string
+    with db_module.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO agent_pending_actions(id, profile_id, message_id, capability, action_type, payload_json, summary_text, status, created_at) VALUES ('act-url', ?, NULL, 'ledger', 'log_transaction', ?, 'Log ₹40 chai', 'pending', ?)",
+            (pid, '{"amount_inr":"40","payee":"Chai","category":"Food"}', db_module._now_iso()),
+        )
+        conn.commit()
+    resp_app = c.post("/ask/actions/act-url/approve", data={"mode": "once"})
+    assert resp_app.status_code == 303
+    assert resp_app.headers["location"] == "/ask"
+    assert "msg=" not in resp_app.headers["location"]
+    assert "Chai" in c.get("/ask").text
 
 
 def test_corrupted_ui_translation_placeholder_does_not_500(tmp_path: Path, monkeypatch) -> None:

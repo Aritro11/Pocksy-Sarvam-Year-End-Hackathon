@@ -49,6 +49,26 @@ from app.ui import MANDALA_SVG, SPARKLE_SVG, SPEAKER_SVG, e, render_allowance_ru
 router = APIRouter()
 
 
+def _count_open_reviews(accounts: list[Any], review_txs: list[Any]) -> int:
+    new_accts = sum(1 for a in accounts if int(a["needs_classification"]))
+    return new_accts + len(review_txs)
+
+
+def _render_review_banner(accounts: list[Any], review_txs: list[Any]) -> str:
+    total = _count_open_reviews(accounts, review_txs)
+    if total == 0:
+        return ""
+    noun = "item needs" if total == 1 else "items need"
+    chev = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    return (
+        f'<a href="/review?tab=balances" class="review-banner">'
+        f'<span class="review-banner-dot" aria-hidden="true"></span>'
+        f'<span class="review-banner-text">{total} {noun} a quick check</span>'
+        f'<span class="review-banner-chev">{chev}</span>'
+        f'</a>'
+    )
+
+
 def _render_grouped_reviews(
     accounts: list[Any],
     review_txs: list[Any],
@@ -80,7 +100,7 @@ def _render_grouped_reviews(
                   <div class="chip-row">
                     <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
                       <input type="hidden" name="account_type" value="spending">
-                      <button type="submit" class="btn-chip primary">Spending</button>
+                      <button type="submit" class="btn-chip">Spending</button>
                     </form>
                     <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
                       <input type="hidden" name="account_type" value="savings">
@@ -146,7 +166,7 @@ def _render_grouped_reviews(
                       <div class="chip-row">
                         <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
                           <input type="hidden" name="action" value="keep_both">
-                          <button type="submit" class="btn-chip primary">Keep both</button>
+                          <button type="submit" class="btn-chip">Keep both</button>
                         </form>
                         <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
                           <input type="hidden" name="action" value="merge_drop">
@@ -185,7 +205,7 @@ def _render_grouped_reviews(
                       <div class="chip-row">
                         <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
                           <input type="hidden" name="action" value="mark_transfer">
-                          <button type="submit" class="btn-chip primary">Transfer</button>
+                          <button type="submit" class="btn-chip">Transfer</button>
                         </form>
                         <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
                           <input type="hidden" name="action" value="mark_expense">
@@ -242,7 +262,7 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
             status_html = (
                 '<div class="ledger-status verified"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Matched</div>'
                 if t["utr"]
-                else f'<div class="ledger-status">{e(str(t["source"]).capitalize())}</div>'
+                else ""
             )
             avatar_html = upi_row_avatar(
                 str(t["payee"]),
@@ -251,27 +271,29 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
                 direction=str(t["direction"]),
                 account_label=acct_name,
             )
+            chev_html = '<span class="ledger-chev" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span>'
             items_html += f"""
-            <div class="ledger-row">
-              <a href="/transactions/{e(t['id'])}/edit" class="ledger-left ledger-edit-link" aria-label="Edit {e(t['payee'])}">
+            <a href="/transactions/{e(t['id'])}/edit" class="ledger-row ledger-edit-link" aria-label="Edit {e(t['payee'])}">
+              <div class="ledger-left">
                 {avatar_html}
                 <div class="ledger-mid">
                   <div class="ledger-title">{e(t['payee'])}</div>
                   <div class="ledger-meta">{e(meta_txt)}</div>
                 </div>
-              </a>
+              </div>
               <div class="ledger-right">
                 <div class="{amt_cls}">{e(amt_str)}</div>
                 {status_html}
               </div>
-            </div>"""
+              {chev_html}
+            </a>"""
         parts.append(
             f'<div class="ledger-group">'
             f'<div class="ledger-date-head"><span>{e(friendly_date(dt_iso))}</span><span class="num">{e(day_total_txt)}</span></div>'
             f'{items_html}'
             f'</div>'
         )
-    return "".join(parts)
+    return f'<div class="ledger-list">{"".join(parts)}</div>'
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -311,7 +333,7 @@ async def home(
             (profile["id"],),
         ).fetchall()
         recent_txs = conn.execute(
-            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 18",
+            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 10",
             (profile["id"],),
         ).fetchall()
         promise = conn.execute(
@@ -383,7 +405,7 @@ async def home(
 
     notice = ""
     if msg == "demo_ready":
-        notice = '<div class="toast"><span>Demo data loaded. Explore freely or tap My data to start fresh.</span></div>'
+        notice = ""
     elif msg == "saved":
         undo_btn = (
             f'<form class="inline" action="/transactions/{e(undo_tx)}/undo" method="post">'
@@ -419,11 +441,12 @@ async def home(
         aside_sub_html = f"<span>{e(format_inr(snap['set_aside_paise']))} of {e(format_inr(target_paise))}</span> {date_html}"
         pace_line = ""
         if goal_pacing["status"] == "active" and goal_pacing["required_per_day_paise"]:
-            pace_line = f'<div class="micro" style="margin-top:4px;">Need {e(format_inr(int(goal_pacing["required_per_day_paise"])))}/day · {e(format_inr(int(goal_pacing["required_per_week_paise"])))}/wk</div>'
+            day_rounded = round(int(goal_pacing["required_per_day_paise"]) / 100) * 100
+            pace_line = f'<div class="micro" style="margin-top:4px;">Need {e(format_inr(day_rounded))}/day</div>'
         elif goal_pacing["status"] == "achieved":
             pace_line = '<div class="micro" style="margin-top:4px;color:var(--green-700);">Goal reached</div>'
         goal_progress_html = (
-            f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar pos" style="width:{pct_goal}%"></div></div>'
+            f'<div class="cmp-track" style="margin-top:6px;height:5px;"><div class="cmp-bar pos" style="width:{pct_goal}%"></div></div>'
             f'{pace_line}'
         )
 
@@ -553,7 +576,7 @@ async def home(
     )
 
     audio_btn_html = (
-        f'<button type="button" id="listenBtn" class="btn-quiet">{SPEAKER_SVG}<span>{e(ui["listen_brief"])}</span></button>'
+        f'<button type="button" id="listenBtn" class="hero-audio-btn" aria-label="{e(ui["listen_brief"])}" title="{e(ui["listen_brief"])}">{SPEAKER_SVG}</button>'
         if spec.bulbul_supported
         else ""
     )
@@ -842,7 +865,11 @@ async def home(
         </div>
       </details>"""
 
+    contextual_prompt_html = sweep_card_html or proactive_html
+    review_banner_html = _render_review_banner(accounts, review_txs)
+
     fixed_lbl_hero = "Daily pace" if (snap["cashflow_shape"] == "irregular" and lang == "en-IN") else ui["fixed_label"]
+    how_btn_html = f'<button type="button" id="calcToggleBtn" class="calc-toggle-link" aria-expanded="false" aria-controls="calcSheet"><span>How this works</span>{chevron_svg}</button>'
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/")}
     {notice}
@@ -861,34 +888,28 @@ async def home(
           spent_label=ui['spent_label'],
           fixed_value=format_inr(view.opening_allowed_paise),
           spent_value=format_inr(view.spent_today_paise),
+          action_html=audio_btn_html,
+          footer_action_html=how_btn_html,
       )}
-      <div class="hero-meta-row">
-        {audio_btn_html}
-        <button type="button" id="calcToggleBtn" class="calc-toggle" aria-expanded="false" aria-controls="calcSheet">
-          <span>How this works</span>{chevron_svg}
-        </button>
-      </div>
       {calc_panel_html}
       {audio_player_html}
     </section>
 
-    <section style="margin-top:4px;">
-      <div class="metric-grid">
-        <a href="/review?tab=balances" class="metric-card">
-          <div class="money-k">{e(ui['spending_pool'])}</div>
-          <div class="money-v">{e(format_inr(snap['spending_balance_paise']))}</div>
-        </a>
-        <a href="/review?tab=bills" class="metric-card">
-          <div class="money-k">{e(ui['set_aside'])}</div>
-          <div class="money-v">{e(format_inr(snap['set_aside_paise']))}</div>
-          {goal_progress_html}
-        </a>
-      </div>
-      {glance_html}
+    <section class="balance-row" aria-label="Balances">
+      <a href="/review?tab=balances" class="balance-cell">
+        <div class="money-k">{e(ui['spending_pool'])}</div>
+        <div class="money-v">{e(format_inr(snap['spending_balance_paise']))}</div>
+      </a>
+      <a href="/review?tab=bills" class="balance-cell">
+        <div class="money-k">{e(ui['set_aside'])}</div>
+        <div class="money-v">{e(format_inr(snap['set_aside_paise']))}</div>
+        {goal_progress_html}
+      </a>
     </section>
 
+    {review_banner_html}
+    {contextual_prompt_html}
     {due_waits_html}
-    {_render_grouped_reviews(accounts, review_txs, ui, tx_lookup)}
 
     <section style="margin-top:8px;">
       <div class="section-head">
