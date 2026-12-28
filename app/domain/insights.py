@@ -433,7 +433,12 @@ def evaluate_structured_promise(
     else:
         done_today = today_date_iso in check_ins
         used_count = len([d for d in check_ins if d >= since_iso])
-        summary = f"{used_count} check-in{'s' if used_count != 1 else ''} since {since_iso[5:]}" + (" · Done today" if done_today else "")
+        try:
+            _sd = date.fromisoformat(since_iso)
+            since_lbl = _sd.strftime("%d %b").lstrip("0")
+        except Exception:
+            since_lbl = since_iso[5:]
+        summary = f"{used_count} check-in{'s' if used_count != 1 else ''} since {since_lbl}" + (" · Done today" if done_today else "")
         pct = min(100, used_count * 20)
         status = "on_track"
 

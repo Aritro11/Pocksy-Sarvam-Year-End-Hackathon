@@ -33,7 +33,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     onb = c.get("/onboarding")
     assert onb.status_code == 200 and "Try live demo" in onb.text
-    assert "Spend smarter, Save more" in onb.text
+    assert "Spend smarter, save more" in onb.text
     assert "zero AI" not in onb.text
 
     # Start Live Demo
@@ -44,13 +44,13 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     home = c.get("/")
     assert home.status_code == 200
     assert "Demo profile" in home.text
-    assert "₹500 bills" in home.text
+    assert "Upcoming bills" in home.text and "−₹500" in home.text
     assert "Still safe to spend" in home.text
     assert "₹260" in home.text
     assert "Available to spend" in home.text
     assert "₹5,500" in home.text
     assert "Plan" in home.text
-    assert "of ₹500" in home.text
+    assert "<strong>₹240</strong> spent" in home.text
     assert "3 items need a quick check" in home.text
     rev_text = c.get("/review?tab=balances").text
     assert "Accounts" in rev_text
@@ -83,7 +83,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert rev.status_code == 200
     assert "StreamBox OTT" in rev.text
     assert "marked not worth it" in rev.text
-    assert "Use as next week" in rev.text
+    assert "Set as next week" in rev.text
     plan = c.get("/plan")
     assert plan.status_code == 200
     assert "Goals" in plan.text
@@ -98,21 +98,19 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     # Mid-day confirmed inflow updates tomorrow preview while keeping today's recalculated fixed target locked
     before_home = c.get("/").text
-    m_fixed_before = re.search(r"of ₹([\d,]+(?:\.\d+)?)", before_home)
+    m_fixed_before = re.search(r"<strong>₹([\d,]+(?:\.\d+)?)/day</strong>", before_home)
     assert m_fixed_before is not None
     fixed_after_bill = m_fixed_before.group(1)
     assert float(fixed_after_bill.replace(",", "")) < 500
-    m_before = re.search(r"Tomorrow ~₹([\d,]+)", before_home)
-    assert m_before is not None
-    tmrw_before = int(m_before.group(1).replace(",", ""))
+    with db_module.get_conn() as conn:
+        tmrw_before = int(db_module.get_or_lock_today_snapshot(conn, _client_profile(c))["view"].tomorrow_preview_paise)
     inc = c.post("/capture/income", data={"amount": "1000", "set_aside_add": "0", "source_label": "Refund"})
     assert inc.status_code == 303
     after_home = c.get("/").text
-    assert f"of ₹{fixed_after_bill}" in after_home
-    m_after = re.search(r"Tomorrow ~₹([\d,]+)", after_home)
-    assert m_after is not None
-    tmrw_after = int(m_after.group(1).replace(",", ""))
-    assert tmrw_after == tmrw_before + 100
+    assert f"<strong>₹{fixed_after_bill}/day</strong>" in after_home
+    with db_module.get_conn() as conn:
+        tmrw_after = int(db_module.get_or_lock_today_snapshot(conn, _client_profile(c))["view"].tomorrow_preview_paise)
+    assert tmrw_after == tmrw_before + 10000
 
     # Language switch to Hindi sets lang="hi-IN" and reads from Sarvam translation cache (falls back cleanly offline), Urdu sets RTL
     import app.i18n as _i18n_mod
@@ -210,7 +208,7 @@ def test_spending_leaves_balance_and_next_day_drops(tmp_path: Path, monkeypatch)
     )
     # Day 1 opening = ₹10,000 / 10 = ₹1,000
     home0 = c.get("/").text
-    assert "of ₹1,000" in home0
+    assert "<strong>₹1,000/day</strong>" in home0
 
     # Log ₹5,000 unassigned expense (today, after onboarding checkpoint)
     profile = _client_profile(c)
@@ -392,23 +390,23 @@ def test_overdue_payday_spreads_over_cycle_days_and_recalculates(tmp_path: Path,
     assert "Log income" in home
     assert "Change date" in home
     # ₹9,000 / 30 days = ₹300 (never dumps all ₹9,000)
-    assert "of ₹300" in home
+    assert "<strong>₹300/day</strong>" in home
 
     # Changing inflow date to tomorrow (day before payday) immediately recalculates today's snapshot to divide by 1
     tomorrow = (date.today() + timedelta(days=1)).isoformat()
     c.post("/profile/inflow-date", data={"next_inflow_date": tomorrow})
     home_tomorrow = c.get("/").text
-    assert "of ₹9,000" in home_tomorrow
+    assert "<strong>₹9,000/day</strong>" in home_tomorrow
     assert "Has your money arrived?" not in home_tomorrow
 
     # Set back to today (overdue again) and confirm arriving money recalculates today's snapshot immediately
     c.post("/profile/inflow-date", data={"next_inflow_date": date.today().isoformat()})
-    assert "of ₹300" in c.get("/").text
+    assert "<strong>₹300/day</strong>" in c.get("/").text
     c.post("/capture/income", data={"amount": "3000", "set_aside_add": "0", "source_label": "Salary"})
     # ₹9,000 + ₹3,000 (added once, NOT twice!) = ₹12,000 / 30 = ₹400
     home_after_inc = c.get("/").text
     assert "₹12,000" in home_after_inc
-    assert "of ₹400" in home_after_inc
+    assert "<strong>₹400/day</strong>" in home_after_inc
 
 
 def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, monkeypatch) -> None:
@@ -1052,7 +1050,7 @@ def test_remaining_items_11_to_14(tmp_path: Path, monkeypatch) -> None:
         conn.commit()
     c.post("/buy/skip", data={"amount": "1200", "item_name": "Headphones"})
     rev_bills = c.get("/plan?tab=goals").text
-    assert f"Saved in {month_label}" in rev_bills
+    assert f"added in {month_label}" in rev_bills
     assert "₹350" in rev_bills
     assert "leftover" in rev_bills
 
@@ -1381,7 +1379,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap2["view"].opening_allowed_paise == 50000  # ₹20,000 / 40d = ₹500/day
     assert snap2["runway_days"] == 40
     irreg_home = c2.get("/").text
-    assert "Lasts ~40d at this pace." in irreg_home
+    assert "Lasts ~40d at this pace" in irreg_home
     assert "Has your money arrived?" not in irreg_home
 
     # C) Settings update switches shape & style cleanly
@@ -1945,7 +1943,7 @@ def test_onboarding_multi_account_and_spending_limit(tmp_path: Path, monkeypatch
     )
     assert res.status_code == 303
     home_html = c.get("/").text
-    assert "of ₹100" in home_html
+    assert "<strong>₹100/day</strong>" in home_html
     rev_html = c.get("/review?tab=balances").text
     assert "HDFC" in rev_html and "SBI" in rev_html and "Cash" in rev_html
 

@@ -49,6 +49,7 @@ from app.routes.common import (
     ALLOWED_MIME_PREFIXES,
     MAX_UPLOAD_BYTES,
     STATIC_DIR,
+    back_topbar,
     client_ip,
     friendly_date,
     get_session_profile,
@@ -113,7 +114,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
             f'<input type="hidden" name="direction" value="debit">'
             f'<input type="hidden" name="category" value="{e(fc["category"])}">'
             f'<input type="hidden" name="date_iso" value="{e(today_iso())}">'
-            f'<button type="submit" class="btn-chip">+ {e(fc["payee"])} {e(fc["amount_label"])}</button>'
+            f'<button type="submit" class="btn-chip quick-add-chip">+ {e(fc["payee"])} {e(fc["amount_label"])}</button>'
             f'</form>'
             for fc in freq_chips
         )
@@ -162,11 +163,14 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
     inv_html = "".join(
         f"""<div class="open-row">
           <div class="open-row-top">
-            <span><strong>{e(inv['client_name'])}</strong> <span class="micro" style="white-space:nowrap;">due {e(friendly_date(str(inv['expected_date_iso'])))}</span></span>
+            <div style="min-width:0;">
+              <strong>{e(inv['client_name'])}</strong>
+              <div class="micro">Due {e(friendly_date(str(inv['expected_date_iso'])))}</div>
+            </div>
             <span class="num" style="color:var(--orange-800);font-weight:600;">{e(format_inr(int(inv['amount_paise'])))}</span>
           </div>
-          <form class="inline" action="/capture/invoice/{e(inv['id'])}/confirm" method="post">
-            <button type="submit" class="btn-chip primary">Mark received</button>
+          <form class="inline" action="/capture/invoice/{e(inv['id'])}/confirm" method="post" style="display:block;margin-top:8px;">
+            <button type="submit" class="btn-chip">Mark received</button>
           </form>
         </div>"""
         for inv in invoices
@@ -176,8 +180,9 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
     key_warn = "" if sarvam_configured() else '<span class="pill warn">No key</span>'
 
     def _utab(key: str, label: str) -> str:
-        cls = "utab active" if active == key else "utab"
-        return f'<button type="button" class="{cls}" data-tab="{key}">{e(label)}</button>'
+        is_active = active == key
+        cls = "utab active" if is_active else "utab"
+        return f'<button type="button" role="tab" aria-selected="{"true" if is_active else "false"}" class="{cls}" data-tab="{key}">{e(label)}</button>'
 
     def _pane(key: str) -> str:
         return "pane active" if active == key else "pane"
@@ -295,8 +300,8 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
     default_due = (date.today() + timedelta(days=10)).isoformat()
 
     demo_receipt_html = (
-        f"""<form action="/capture/sample-receipt" method="post" style="margin-top:10px;">
-        <button type="submit" class="btn-secondary">{e(ui['try_sample_receipt'])}</button>
+        f"""<form action="/capture/sample-receipt" method="post" style="margin-top:14px;text-align:center;">
+        <button type="submit" class="link-btn-quiet">{e(ui['try_sample_receipt'])}</button>
       </form>"""
         if bool(profile["is_demo"])
         else ""
@@ -326,7 +331,8 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         </label>
         <input id="receiptFile" class="file-hidden" type="file" name="media" data-file-label="receiptFileName" accept="image/png,image/jpeg,image/webp,image/*,application/pdf" required>
         <div class="field">
-          <input type="text" name="text" placeholder="Note (optional)">
+          <label for="receiptNote">Note (optional)</label>
+          <input id="receiptNote" type="text" name="text" placeholder="e.g., Dinner with friends">
         </div>
         <button type="submit" class="btn-primary" style="margin-top:12px;">Scan receipt</button>
       </form>
@@ -344,14 +350,14 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         <div class="chip-row" style="margin-top:10px;">
           <button type="button" class="btn-chip" data-fill="chai 20, auto 60">chai 20, auto 60</button>
           <button type="button" class="btn-chip" data-fill="lunch 140">lunch 140</button>
-          <button type="button" class="btn-chip" data-fill="metro ko 45, snacks 30">metro ko 45, snacks 30</button>
+          <button type="button" class="btn-chip" data-fill="metro 45, snacks 30">metro 45, snacks 30</button>
         </div>
         <div class="micro" style="margin-top:8px;">{e(ui['type_guide'])}</div>
         <button type="submit" class="btn-primary" style="margin-top:14px;">Preview</button>
       </form>
 
       <details class="opt-extras" style="margin-top:18px;">
-        <summary><span>Detailed Entry</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        <summary><span>Detailed entry</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
         <form action="/capture/manual" method="post" class="cap-form" style="margin-top:12px;">
           <div class="grid-2">
             <div>
@@ -414,9 +420,9 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         <button type="submit" class="btn-primary" style="margin-top:14px;">Save income</button>
       </form>
 
-      <details class="opt-extras" style="margin-top:18px;"{" open" if inv_html else ""}>
-        <summary><span>{e(ui['pending_invoices'])} (expected later)</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
-        {f'<div class="flat-list" style="margin-top:8px;">{inv_html}</div>' if inv_html else ''}
+      {f'<div class="flat-list" style="margin-top:16px;"><div class="sub-group-label"><span>{e(ui["pending_invoices"])}</span><span>{len(invoices)}</span></div>{inv_html}</div>' if inv_html else ''}
+      <details class="opt-extras" style="margin-top:14px;">
+        <summary><span>Add pending invoice</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
         <form action="/capture/invoice" method="post" class="clean-subform" style="margin-top:10px;">
           <div class="grid-2">
             <div>
@@ -856,7 +862,7 @@ async def view_stage(request: Request, stage_id: str) -> HTMLResponse:
         </div>"""
 
     body = f"""
-    {topbar('', display_lang=lang, next_url=f"/capture/stage/{stage_id}")}
+    {back_topbar("/capture", "Add", display_lang=lang, next_url=f"/capture/stage/{stage_id}")}
     <h1>Confirm entries</h1>
     <div class="goal-anchor"><span><strong>{e(row['transcript'])}</strong></span><span class="pill">{e(row['source'])}</span></div>
     <form action="/capture/stage/{e(stage_id)}/confirm" method="post" class="group-card pad">
@@ -1322,8 +1328,7 @@ async def view_receipt(request: Request, job_id: str) -> HTMLResponse:
             </div>"""
 
     body = f"""
-    {topbar(f'<span class="pill {status_class(status)}">{e(status_label(status))}</span>', display_lang=lang, next_url=f"/receipts/{job_id}")}
-    <p style="margin:0 0 6px;"><a class="ghost-link" href="/">Back to {e(ui['nav_home'])}</a></p>
+    {back_topbar("/", "Home", f'<span class="pill {status_class(status)}">{e(status_label(status))}</span>', display_lang=lang, next_url=f"/receipts/{job_id}")}
     {timeline_html}
     {detail_html}
     """

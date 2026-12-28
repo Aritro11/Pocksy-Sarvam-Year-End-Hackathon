@@ -22,7 +22,7 @@ from app.db import (
 from app.domain import format_inr, parse_inr_to_paise
 from app.domain.daily_budget import format_before_you_buy
 from app.i18n import get_ui_strings
-from app.routes.common import get_session_profile, paise_to_input, topbar, user_avatar_link
+from app.routes.common import back_topbar, get_session_profile, paise_to_input, topbar, user_avatar_link
 from app.ui import MANDALA_SVG, SPARKLE_SVG, e, render_page
 
 router = APIRouter()
@@ -227,7 +227,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     init_buy_href = f"/buy/confirm?amount={quote(amount)}&item={quote(item)}"
 
     body = f"""
-    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/buy")}
+    {back_topbar("/", "Home", user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/buy")}
     {notice_html}
     <div class="page-head">
       <h1>{e(ui['buy_title'])}</h1>
@@ -238,8 +238,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
     <form action="/buy" method="get">
       <div class="big-input-wrap">
         <span class="big-rupee">₹</span>
-        <input id="buyAmt" class="big-input" name="amount" type="text" inputmode="decimal" value="{e(amount)}" placeholder="2,000" aria-label="Purchase amount" required>
-        <span class="inr-tag">INR</span>
+        <input id="buyAmt" class="big-input" name="amount" type="text" inputmode="decimal" value="{e(amount)}" placeholder="0" aria-label="Purchase amount" required>
       </div>
       <div class="chip-row" style="justify-content:center;margin-bottom:14px;">
         <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '500' else ''}" data-preset="500">₹500</button>
@@ -247,7 +246,10 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
         <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '2000' else ''}" data-preset="2000">₹2,000</button>
         <button type="button" class="btn-chip{' primary' if amount.replace(',', '').strip() == '5000' else ''}" data-preset="5000">₹5,000</button>
       </div>
-      <input id="buyItem" name="item" type="text" value="{e(item)}" placeholder="Item name (optional)">
+      <div class="field" style="margin-top:0;">
+        <label for="buyItem">Item name (optional)</label>
+        <input id="buyItem" name="item" type="text" value="{e(item)}" placeholder="e.g., Headphones">
+      </div>
       <button type="submit" class="btn-primary" style="margin-top:12px;">{e(ui['compare_btn'])}</button>
     </form>
 
@@ -273,6 +275,7 @@ async def buy_page(request: Request, amount: str = "", item: str = "", split_day
           <strong id="buyDaysEq">{e(days_eq_lbl)}</strong>
         </div>
       </div>
+      <div class="micro" style="margin-top:8px;">Headline spreads cost evenly over the cycle; tomorrow’s estimate reflects today’s actual spend.</div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:16px;">
         <a id="actBuyLink" href="{init_buy_href}" class="{buy_btn_cls}" style="text-decoration:none;min-height:44px;font-size:15px;">Buy</a>
@@ -345,7 +348,7 @@ async def buy_confirm_sheet(request: Request, amount: str = "", item: str = "", 
       })();
     </script>"""
     body = f"""
-    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/buy")}
+    {back_topbar("/buy", "Buy?", user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/buy")}
     <h1>Confirm purchase</h1>
     <div class="guide-line">Adjust the final price and account if needed. You can undo from Home.</div>
     <form action="/buy/pay" method="post" class="group-card pad">

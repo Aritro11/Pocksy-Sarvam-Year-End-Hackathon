@@ -46,6 +46,7 @@ from app.pip_agent import (
 )
 from app.routes.common import (
     MAX_UPLOAD_BYTES,
+    back_topbar,
     client_ip,
     get_session_profile,
     sarvam_configured,
@@ -296,7 +297,7 @@ def _render_pip_workspace(
         if thread_parts
         else (
             f'<div class="pip-empty">'
-            f'<div class="pip-empty-title">Ask Pip</div>'
+            f'<div class="pip-empty-title">What do you want to check?</div>'
             f'<div class="pip-empty-sub">Check today’s budget, test a buy, or log a spend.</div>'
             f'{prompts_empty_html}'
             f'</div>'
@@ -340,7 +341,7 @@ def _render_pip_workspace(
       <form action="/ask" method="post" class="pip-composer">
         <input type="hidden" name="thread_id" value="{e(active_thread_id)}">
         <input id="askInput" type="text" name="question" value="{e(prefill)}" placeholder="{e(ui['ask_placeholder'])}" {'disabled' if not settings['enabled'] else ''} autocomplete="off" required>
-        <button type="button" id="askMicBtn" class="pip-icon-btn" aria-label="Speak to Pip" {'disabled' if not settings['enabled'] else ''}>{mic_svg}<span id="askMicLabel" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Voice</span></button>
+        <button type="button" id="askMicBtn" class="pip-icon-btn pip-dictate-btn" aria-label="Dictate message" title="Dictate into message box" {'disabled' if not settings['enabled'] else ''}>{mic_svg}<span id="askMicLabel" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Dictate</span></button>
         <button type="submit" class="pip-icon-btn send" aria-label="{e(ui['ask_btn'])}" {'disabled' if not settings['enabled'] else ''}>{send_svg}</button>
       </form>
     </div>
@@ -490,7 +491,7 @@ def _render_pip_workspace(
         body,
         active_tab="ask",
         page_class="ask",
-        show_watermark=True,
+        show_watermark=False,
         is_demo=bool(profile["is_demo"]),
         display_lang=lang,
         ui=ui,
@@ -712,7 +713,7 @@ async def pip_settings_page(request: Request, msg: str = "") -> HTMLResponse:
     ) or '<div class="micro" style="padding:8px 14px;">No saved memories yet.</div>'
 
     body = f"""
-    {topbar('<a href="/ask" class="btn-quiet" style="text-decoration:none;">Done</a>', display_lang=lang, next_url="/ask/settings")}
+    {back_topbar("/ask", "Pip", display_lang=lang, next_url="/ask/settings")}
     <div class="page-head">
       <h1>Pip Controls</h1>
       <a href="/ask/activity" class="btn-chip" style="text-decoration:none;">Activity log</a>
@@ -748,7 +749,7 @@ async def pip_settings_page(request: Request, msg: str = "") -> HTMLResponse:
       {_cap_select("bills_promises", "Bills & Promises", "View, add, or pay bills and update promises.")}
       {_cap_select("budget_goals", "Budget & Goals", "Test buys and update limits or goals.")}
       {_cap_select("memory", "Memory", "Save notes across chats.")}
-      <div class="pad">
+      <div class="pad" style="padding:12px 14px 16px;">
         <button type="submit" class="btn-primary">Save permissions</button>
       </div>
     </form>
@@ -770,7 +771,8 @@ async def pip_settings_page(request: Request, msg: str = "") -> HTMLResponse:
         </select>
       </div>
       <div class="field">
-        <input name="content" type="text" placeholder="e.g., Gym fee ₹1,200 due around the 5th" required>
+        <label for="mem_content">Note</label>
+        <input id="mem_content" name="content" type="text" placeholder="e.g., Prefers cash for groceries" required>
       </div>
       <button type="submit" class="btn-secondary" style="margin-top:10px;">Save memory</button>
     </form>
@@ -921,16 +923,18 @@ async def pip_activity_page(request: Request, view: str = "simple") -> HTMLRespo
         )
 
     body = f"""
-    {topbar('<a href="/ask" class="btn-quiet" style="text-decoration:none;">Done</a>', display_lang=lang, next_url="/ask/activity")}
+    {back_topbar("/ask", "Pip", display_lang=lang, next_url="/ask/activity")}
     <div class="page-head">
       <h1>Pip Activity</h1>
-      <a href="/ask/activity.json" class="btn-chip" style="text-decoration:none;">JSON</a>
     </div>
-    <div class="chip-row" style="margin-bottom:12px;">
-      <a href="/ask/activity?view=simple" class="btn-chip{' primary' if not is_detailed else ''}" style="text-decoration:none;">Simple view</a>
-      <a href="/ask/activity?view=detailed" class="btn-chip{' primary' if is_detailed else ''}" style="text-decoration:none;">Detailed view</a>
+    <div class="tabs-shell" style="margin-bottom:12px;">
+      <div class="underline-tabs" role="tablist">
+        <a href="/ask/activity?view=simple" role="tab" aria-selected="{'true' if not is_detailed else 'false'}" class="utab{' active' if not is_detailed else ''}" style="text-decoration:none;display:grid;place-items:center;">Simple</a>
+        <a href="/ask/activity?view=detailed" role="tab" aria-selected="{'true' if is_detailed else 'false'}" class="utab{' active' if is_detailed else ''}" style="text-decoration:none;display:grid;place-items:center;">Detailed</a>
+      </div>
     </div>
-    <div class="group-card">{''.join(items_html) or '<div class="micro pad">No Pip activity recorded yet.</div>'}</div>
+    {f'<div class="group-card">{"".join(items_html)}</div>' if items_html else '<div class="empty">No Pip activity recorded yet. <a href="/ask" class="link-subtle">Start a chat</a></div>'}
+    {f'<div style="text-align:center;margin-top:16px;"><a href="/ask/activity.json" class="link-subtle">Download raw log (JSON)</a></div>' if items_html else ''}
     """
     return render_page(
         "Pocksy: Pip Activity",

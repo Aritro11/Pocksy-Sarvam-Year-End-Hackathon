@@ -67,9 +67,10 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     notice = f'<div class="toast"><span>{e(msg)}</span></div>' if msg else ""
 
     def _utab(key: str, label: str, badge_count: int = 0) -> str:
-        cls = "utab active" if active == key else "utab"
+        is_active = active == key
+        cls = "utab active" if is_active else "utab"
         badge = f'<span class="tab-badge">{badge_count}</span>' if badge_count else ""
-        return f'<button type="button" class="{cls}" data-tab="{key}">{e(label)}{badge}</button>'
+        return f'<button type="button" role="tab" aria-selected="{"true" if is_active else "false"}" class="{cls}" data-tab="{key}">{e(label)}{badge}</button>'
 
     def _pane(key: str) -> str:
         return "pane active" if active == key else "pane"
@@ -135,22 +136,23 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     tot_m = int(monthly_savings["total_saved_month_paise"])
     lk_m = int(monthly_savings["locked_month_paise"])
     sw_m = int(monthly_savings["swept_month_paise"])
-    breakdown_parts = []
+    breakdown_parts = [f"{format_inr(tot_m)} added in {monthly_savings['month_label']}"]
     if lk_m > 0:
         breakdown_parts.append(f"{format_inr(lk_m)} locked")
     if sw_m > 0:
         breakdown_parts.append(f"{format_inr(sw_m)} leftover")
-    if unalloc_aside > 0:
-        breakdown_parts.append(f"{format_inr(unalloc_aside)} free")
-    breakdown_line = f'<div class="plan-hero-sub">{e(" · ".join(breakdown_parts))}</div>' if breakdown_parts else ""
+    breakdown_line = f'<div class="plan-hero-sub">{e(" · ".join(breakdown_parts))}</div>'
+    sa_raw = format_inr(snap["set_aside_paise"])
+    sa_html = f'<span class="hero-cur">₹</span>{e(sa_raw[1:])}' if sa_raw.startswith("₹") else e(sa_raw)
     goal_saved_card = f"""
       <div class="plan-hero">
-        <div class="plan-hero-kicker">Saved in {e(monthly_savings['month_label'])}</div>
-        <div class="plan-hero-row">
-          <strong class="plan-hero-amt">{e(format_inr(tot_m))}</strong>
-          <span class="plan-hero-meta">{e(format_inr(snap['set_aside_paise']))} total set aside</span>
+        <div class="plan-hero-kicker">Total set aside</div>
+        <div class="plan-hero-amt">{sa_html}</div>
+        <div class="plan-hero-meta-row">
+          <span>{e(format_inr(tot_m))} added in {e(monthly_savings['month_label'])}</span>
+          <span class="plan-hero-meta">{e(format_inr(unalloc_aside))} free to assign</span>
         </div>
-        {breakdown_line}
+        {f'<div class="plan-hero-sub">{e(" · ".join(breakdown_parts[1:]))}</div>' if len(breakdown_parts) > 1 else ''}
       </div>"""
 
     shortfall_note = (
@@ -160,12 +162,10 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     )
     unlock_form = (
         f"""<form action="/review/set-aside/unlock" method="post" class="open-row" onsubmit="return confirm('Unlocking moves money back to spending cash and slows your goals. Continue?');">
-          <div class="open-row-top" style="flex-wrap:wrap;gap:8px;">
-            <span class="micro" style="white-space:nowrap;">Free Set aside: <strong>{e(format_inr(unalloc_aside))}</strong></span>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <input name="amount" type="text" inputmode="decimal" placeholder="₹" aria-label="Amount to unlock" style="width:90px;height:32px;" required>
-              <button type="submit" class="btn-chip">Unlock</button>
-            </div>
+          <div class="micro" style="margin-bottom:8px;">Unassigned: <strong>{e(format_inr(unalloc_aside))}</strong> · Move back to spending balance</div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input name="amount" type="text" inputmode="decimal" placeholder="Amount (₹)" aria-label="Amount to unlock" style="flex:1;height:38px;" required>
+            <button type="submit" class="btn-chip" style="height:38px;flex-shrink:0;">Unlock</button>
           </div>
         </form>"""
         if unalloc_aside > 0
@@ -173,7 +173,7 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     )
     add_goal_toggle = f"""
       <details class="opt-extras add-toggle" style="margin-top:12px;">
-        <summary><span>+ Add goal or planned buy</span>{chev_svg}</summary>
+        <summary><span>Add goal or planned buy</span>{chev_svg}</summary>
         <form action="/review/goals" method="post" class="clean-subform" style="margin-top:10px;">
           <div class="grid-2">
             <div>
@@ -219,13 +219,13 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     )
     consistency_card = f"""
       <div class="plan-flat-stat">
-        <span class="mono-label">Last 7 days</span>
+        <span class="plan-stat-lbl">Last 7 days</span>
         <span class="plan-flat-stat-val">{e(consistency['label'])}</span>
       </div>"""
 
     add_promise_form = f"""
       <details class="opt-extras add-toggle" style="margin-top:12px;">
-        <summary><span>+ New promise</span>{chev_svg}</summary>
+        <summary><span>New promise</span>{chev_svg}</summary>
         <form action="/promises" method="post" class="clean-subform" id="promiseForm" style="margin-top:10px;">
           <div class="field" style="margin-top:0;">
             <label for="promise_type">Type</label>
@@ -282,9 +282,17 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
             str(active_promise["text"]), str(active_promise["week_start_iso"]), facts
         )
         p_dot = "status-dot warn" if p_eval["status"] in {"near", "crossed"} else "status-dot ok"
+        p_st_cls = "promise-clean-status warn" if p_eval["status"] in {"near", "crossed"} else "promise-clean-status ok"
+        p_pct_w = max(0, min(100, int(p_eval["pct"])))
+        show_meter = p_eval["rule_type"] != "budget_adherence"
+        meter_html = (
+            f'<div class="status-meter" style="margin-top:12px;"><div class="status-meter-fill {"warn" if p_eval["status"] in {"near","crossed"} else "pos"}" style="width:{p_pct_w}%"></div></div>'
+            if show_meter
+            else ""
+        )
         checkin_btn = (
-            f'<form class="inline" action="/promises/{e(active_promise["id"])}/checkin" method="post" style="margin-top:10px;">'
-            f'<button type="submit" class="btn-chip primary" style="height:30px;font-size:12px;">{"Done today" if p_eval["done_today"] else "Mark done today"}</button></form>'
+            f'<form class="inline" action="/promises/{e(active_promise["id"])}/checkin" method="post" style="display:block;margin-top:14px;">'
+            f'<button type="submit" class="btn-chip primary" style="height:36px;font-size:12.5px;padding:0 16px;">{"Done today" if p_eval["done_today"] else "Mark done today"}</button></form>'
             if p_eval["rule_type"] == "custom_habit"
             else ""
         )
@@ -293,25 +301,28 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
         <div class="promise-clean-card">
           <div class="promise-clean-head">
             <span class="promise-clean-kicker"><span class="{p_dot}" aria-hidden="true"></span>Active promise</span>
-            <span class="promise-clean-status">{e(str(p_eval['status']).replace('_', ' ').capitalize())}</span>
+            <span class="{p_st_cls}">{e(str(p_eval['status']).replace('_', ' ').capitalize())}</span>
           </div>
           <div class="promise-clean-title">{e(active_promise['text'])}</div>
           <div class="promise-clean-sub">{e(p_progress)}</div>
-          <div class="status-meter" style="margin-top:10px;"><div class="status-meter-fill {'warn' if p_eval['status'] in {'near','crossed'} else 'pos'}" style="width:{max(4, min(100, int(p_eval['pct'])))}%"></div></div>
+          {meter_html}
           {checkin_btn}
-          <div class="promise-outcome-row">
-            <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
-              <input type="hidden" name="outcome" value="kept">
-              <button type="submit" class="promise-out-btn">{e(ui['kept'])}</button>
-            </form>
-            <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
-              <input type="hidden" name="outcome" value="partial">
-              <button type="submit" class="promise-out-btn">{e(ui['partial'])}</button>
-            </form>
-            <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
-              <input type="hidden" name="outcome" value="missed">
-              <button type="submit" class="promise-out-btn">{e(ui['missed'])}</button>
-            </form>
+          <div class="promise-outcome-wrap">
+            <div class="promise-outcome-lbl">Close out this week</div>
+            <div class="promise-outcome-row">
+              <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
+                <input type="hidden" name="outcome" value="kept">
+                <button type="submit" class="promise-out-btn">{e(ui['kept'])}</button>
+              </form>
+              <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
+                <input type="hidden" name="outcome" value="partial">
+                <button type="submit" class="promise-out-btn">{e(ui['partial'])}</button>
+              </form>
+              <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
+                <input type="hidden" name="outcome" value="missed">
+                <button type="submit" class="promise-out-btn">{e(ui['missed'])}</button>
+              </form>
+            </div>
           </div>
         </div>
         {add_promise_form}"""
@@ -360,7 +371,7 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
 
     add_bill_toggle = f"""
       <details class="opt-extras add-toggle" style="margin-top:12px;">
-        <summary><span>+ Add recurring expense</span>{chev_svg}</summary>
+        <summary><span>Add recurring expense</span>{chev_svg}</summary>
         <form action="/review/bills" method="post" class="clean-subform" style="margin-top:10px;">
           <div class="grid-2">
             <div>
@@ -376,7 +387,7 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
             <label for="b_due">Next due date</label>
             <input id="b_due" name="due_date_iso" type="date" value="{e(default_bill_due)}" required>
           </div>
-          <button type="submit" class="btn-primary" style="margin-top:12px;">Add recurring</button>
+          <button type="submit" class="btn-primary" style="margin-top:12px;">Add expense</button>
         </form>
       </details>"""
 
@@ -423,7 +434,7 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     <div id="pane-goals" class="{_pane('goals')}">
       {goal_saved_card}
       {shortfall_note}
-      <div class="flat-list">{''.join(goal_items_html) or '<div class="empty">No goals yet. Add what your saved money is for.</div>'}{unlock_form}</div>
+      <div class="flat-list" style="border-top:none;">{''.join(goal_items_html) or '<div class="empty">No goals yet. Add what your saved money is for.</div>'}{unlock_form}</div>
       {add_goal_toggle}
     </div>
 
@@ -433,9 +444,9 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     </div>
 
     <div id="pane-recurring" class="{_pane('recurring')}">
-      <div class="section-head" style="margin-top:0;">
-        <h2 class="section-title">This cycle</h2>
-        <span class="micro">{e(format_inr(snap['committed_bills_paise']))} held</span>
+      <div class="plan-flat-stat">
+        <span class="plan-stat-lbl">This cycle</span>
+        <span class="plan-flat-stat-val">{e(format_inr(snap['committed_bills_paise']))} held</span>
       </div>
       <div class="rec-card-list">{bills_html}</div>
       {add_bill_toggle}
@@ -467,14 +478,20 @@ def _render_recurring_row(b: Any) -> str:
     skip_lbl = "Skip" if is_active else "Resume"
     pay_btn = (
         f'<form class="inline" action="/review/bills/{e(b["id"])}/pay" method="post">'
-        f'<button type="submit" class="rec-pay-btn">Pay</button></form>'
+        f'<button type="submit" class="rec-pay-btn" title="Log expense and mark paid">Pay</button></form>'
         if (is_active and not is_paid)
         else ""
     )
     paid_btn = (
         f'<form class="inline" action="/review/bills/{e(b["id"])}/toggle" method="post">'
-        f'<button type="submit" class="rec-text-btn">{"Undo" if is_paid else "Mark paid"}</button></form>'
+        f'<button type="submit" class="rec-text-btn">{"Undo" if is_paid else "Already paid"}</button></form>'
         if is_active
+        else ""
+    )
+    skip_btn = (
+        f'<form class="inline" action="/plan/recurring/{e(b["id"])}/pause" method="post">'
+        f'<button type="submit" class="rec-text-btn">{skip_lbl}</button></form>'
+        if not is_paid
         else ""
     )
     return f"""<div class="{card_cls}">
@@ -489,10 +506,8 @@ def _render_recurring_row(b: Any) -> str:
         {pay_btn}
         <div class="rec-text-group">
           {paid_btn}
-          <form class="inline" action="/plan/recurring/{e(b['id'])}/pause" method="post">
-            <button type="submit" class="rec-text-btn">{skip_lbl}</button>
-          </form>
-          <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post">
+          {skip_btn}
+          <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post" onsubmit="return confirm('Remove {e(b['name'])}?');">
             <button type="submit" class="rec-text-btn danger">Remove</button>
           </form>
         </div>

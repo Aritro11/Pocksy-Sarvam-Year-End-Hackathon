@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from app.db import _now_iso, get_active_display_lang, get_conn
 from app.domain import format_inr, parse_inr_to_paise
 from app.i18n import get_ui_strings
-from app.routes.common import get_session_profile, topbar, user_avatar_link
+from app.routes.common import back_topbar, get_session_profile, topbar, user_avatar_link
 from app.ui import e, render_page
 
 router = APIRouter()
@@ -67,7 +67,7 @@ async def dues_page(request: Request, msg: str = "") -> HTMLResponse:
     )
 
     body = f"""
-    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/dues")}
+    {back_topbar("/", "Home", user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/dues")}
     <div class="page-head" style="margin-bottom:10px;">
       <h1>Dues</h1>
       <a href="/logs" class="btn-chip" style="text-decoration:none;">Transactions</a>
@@ -89,7 +89,7 @@ async def dues_page(request: Request, msg: str = "") -> HTMLResponse:
     <div class="flat-list">{open_html or '<div class="empty">No open dues.</div>'}</div>
 
     <details class="opt-extras add-toggle" style="margin-top:14px;">
-      <summary><span>+ Add person or due</span>{chev_svg}</summary>
+      <summary><span>Add person or due</span>{chev_svg}</summary>
       <form action="/dues" method="post" class="clean-subform" style="margin-top:10px;">
         <div class="grid-2">
           <div>

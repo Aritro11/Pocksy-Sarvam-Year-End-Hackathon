@@ -96,7 +96,7 @@ def _render_grouped_reviews(
         for a in new_accts:
             parts.append(
                 f"""<div class="open-row">
-                  <div class="open-row-top"><strong>{e(a['display_name'])}</strong><span class="micro">Include in daily pool?</span></div>
+                  <div class="open-row-top-stack"><strong>{e(a['display_name'])}</strong><div class="micro">Choose account type (Spending counts in daily pool)</div></div>
                   <div class="chip-row">
                     <form class="inline" action="/accounts/{e(a['id'])}/classify" method="post">
                       <input type="hidden" name="account_type" value="spending">
@@ -200,8 +200,7 @@ def _render_grouped_reviews(
             else:
                 parts.append(
                     f"""<div class="open-row">
-                      <div class="open-row-top"><span><strong>{e(t['payee'])}</strong> ({e(amt)})</span><span class="micro">Did you send this to yourself?</span></div>
-                      <div class="micro" style="margin-bottom:8px;">Own name match.</div>
+                      <div class="open-row-top-stack"><span><strong>{e(t['payee'])}</strong> ({e(amt)})</span><div class="micro">Did you send this to yourself? Own name match.</div></div>
                       <div class="chip-row">
                         <form class="inline" action="/transactions/{e(t['id'])}/resolve" method="post">
                           <input type="hidden" name="action" value="mark_transfer">
@@ -218,9 +217,14 @@ def _render_grouped_reviews(
     return f'<section><div class="section-head"><h2 class="section-title">{e(ui["needs_review"])}</h2><span class="pill warn">{total} open</span></div><div class="group-card">{"".join(parts[1:])}</div></section>'
 
 
-def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] | None = None) -> str:
+def _render_date_grouped_activity(
+    txs: list[Any],
+    accounts_map: dict[str, str] | None = None,
+    day_totals_override: dict[str, int] | None = None,
+    day_counts_override: dict[str, int] | None = None,
+) -> str:
     if not txs:
-        return '<div class="empty">No entries yet. Tap + below to add one.</div>'
+        return '<div class="empty">No entries yet. Tap Speak or Type above to add one.</div>'
     acct_lookup = accounts_map or {}
     groups: OrderedDict[str, list[Any]] = OrderedDict()
     for t in txs:
@@ -228,12 +232,21 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
 
     parts: list[str] = []
     for dt_iso, rows in groups.items():
-        day_spend = sum(
-            int(r["amount_paise"])
-            for r in rows
-            if r["kind"] == "expense" and r["direction"] == "debit"
-        )
-        day_total_txt = f"{format_inr(day_spend)} spent" if day_spend > 0 else ""
+        if day_totals_override and dt_iso in day_totals_override:
+            day_spend = int(day_totals_override[dt_iso])
+        else:
+            day_spend = sum(
+                int(r["amount_paise"])
+                for r in rows
+                if r["kind"] == "expense" and r["direction"] == "debit"
+            )
+        total_cnt = (day_counts_override or {}).get(dt_iso, len(rows))
+        if day_spend > 0 and total_cnt > len(rows):
+            day_total_txt = f"{format_inr(day_spend)} spent ({len(rows)} of {total_cnt})"
+        elif day_spend > 0:
+            day_total_txt = f"{format_inr(day_spend)} spent"
+        else:
+            day_total_txt = ""
         items_html = ""
         for t in rows:
             is_credit = t["direction"] == "credit"
@@ -257,13 +270,11 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
                 else str(t["category"])
             )
             short_acct = acct_name.replace(" Spending", "").replace(" Pocket", "").strip()
-            meta_txt = ", ".join(p for p in (kind_label, short_acct) if p)
+            meta_parts = [p for p in (kind_label, short_acct) if p]
+            if t["utr"]:
+                meta_parts.append("Matched")
+            meta_txt = ", ".join(meta_parts)
 
-            status_html = (
-                '<div class="ledger-status verified"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Matched</div>'
-                if t["utr"]
-                else ""
-            )
             avatar_html = upi_row_avatar(
                 str(t["payee"]),
                 str(t["category"]),
@@ -273,7 +284,7 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
             )
             chev_html = '<span class="ledger-chev" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span>'
             items_html += f"""
-            <a href="/transactions/{e(t['id'])}/edit" class="ledger-row ledger-edit-link" aria-label="Edit {e(t['payee'])}">
+            <a href="/transactions/{e(t['id'])}/edit" class="ledger-row ledger-edit-link">
               <div class="ledger-left">
                 {avatar_html}
                 <div class="ledger-mid">
@@ -283,7 +294,6 @@ def _render_date_grouped_activity(txs: list[Any], accounts_map: dict[str, str] |
               </div>
               <div class="ledger-right">
                 <div class="{amt_cls}">{e(amt_str)}</div>
-                {status_html}
               </div>
               {chev_html}
             </a>"""
@@ -336,6 +346,19 @@ async def home(
             "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 3",
             (profile["id"],),
         ).fetchall()
+        day_total_rows = conn.execute(
+            """
+            SELECT date_iso,
+                   COUNT(*) AS cnt,
+                   COALESCE(SUM(CASE WHEN kind = 'expense' AND direction = 'debit' THEN amount_paise ELSE 0 END), 0) AS spend_paise
+            FROM transactions
+            WHERE profile_id = ?
+            GROUP BY date_iso
+            """,
+            (profile["id"],),
+        ).fetchall()
+        day_totals_map = {str(r["date_iso"]): int(r["spend_paise"]) for r in day_total_rows}
+        day_counts_map = {str(r["date_iso"]): int(r["cnt"]) for r in day_total_rows}
         promise = conn.execute(
             "SELECT * FROM promises WHERE profile_id = ? AND outcome = 'active' ORDER BY created_at DESC LIMIT 1",
             (profile["id"],),
@@ -363,8 +386,7 @@ async def home(
         p_open = int(pview.get("opening_paise", view.opening_allowed_paise))
         p_spent = int(pview.get("spent_paise", view.spent_today_paise))
         p_over = bool(pview.get("is_over", False))
-        p_unit = str(pview.get("unit_label") or active_period)
-        val_txt = f"{format_inr(abs(p_rem))} {p_unit}" if p_over else f"{format_inr(p_rem)} {p_unit}"
+        val_txt = format_inr(abs(p_rem)) if p_over else format_inr(p_rem)
         kicker_txt = str(pview.get("kicker") or ui["safe_today"])
         hero_open_paise = p_open
         hero_spent_paise = p_spent
@@ -373,18 +395,22 @@ async def home(
         fixed_lbl_hero = str(pview.get("period_label") or ui["fixed_label"])
         fixed_val_hero = format_inr(p_open)
         spent_val_hero = format_inr(p_spent)
-        sub_txt = f"~{format_inr(view.opening_allowed_paise)}/day · {view.days_remaining} {'day' if view.days_remaining == 1 else 'days'} left."
+        sub_txt = f"{view.days_remaining} {'day' if view.days_remaining == 1 else 'days'} left"
+        _td = date.today()
+        if active_period == "monthly":
+            import calendar
+            _dim = calendar.monthrange(_td.year, _td.month)[1]
+            hero_pace_pct: int | None = round((_td.day / max(1, _dim)) * 100)
+        else:
+            hero_pace_pct = round(((_td.weekday() + 1) / 7) * 100)
     else:
-        val_txt = f"{format_inr(abs(view.remaining_today_paise))} today" if view.is_over else (
-            f"{format_inr(view.remaining_today_paise)} today" if lang == "en-IN" else format_inr(view.remaining_today_paise)
-        )
+        val_txt = format_inr(abs(view.remaining_today_paise)) if view.is_over else format_inr(view.remaining_today_paise)
         kicker_txt = ui["over_today"] if view.is_over else ui["safe_today"]
         day_word = "day" if view.days_remaining == 1 else "days"
         if snap["cashflow_shape"] == "irregular":
-            r_txt = f"Lasts ~{snap['runway_days']}d at this pace." if snap["runway_days"] is not None else f"{view.days_remaining}-day target."
-            sub_txt = f"{r_txt} Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+            sub_txt = f"Lasts ~{snap['runway_days']}d at this pace" if snap["runway_days"] is not None else f"{view.days_remaining}-day target"
         else:
-            sub_txt = f"{view.days_remaining} {day_word} left. Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+            sub_txt = f"{view.days_remaining} {day_word} left"
         hero_open_paise = view.opening_allowed_paise
         hero_spent_paise = view.spent_today_paise
         hero_rem_paise = view.remaining_today_paise
@@ -392,6 +418,7 @@ async def home(
         fixed_lbl_hero = "Daily pace" if (snap["cashflow_shape"] == "irregular" and lang == "en-IN") else ui["fixed_label"]
         fixed_val_hero = format_inr(view.opening_allowed_paise)
         spent_val_hero = format_inr(view.spent_today_paise)
+        hero_pace_pct = None
     day_word = "day" if view.days_remaining == 1 else "days"
     # Plain-English breakdown matching start-of-day math dynamically
     start_bal = snap["spending_balance_paise"] + view.spent_today_paise
@@ -692,7 +719,7 @@ async def home(
         <div class="sweep-card">
           <div class="open-row-top">
             <strong>Set aside {e(amt_s)}?</strong>
-            <span class="micro">Leftover yesterday</span>
+            <span class="micro">Unspent · {e(friendly_date(str(yesterday_leftover['for_date_iso'])))}</span>
           </div>
           <div class="micro" style="margin-bottom:8px;">Your daily number goes from {e(before_s)} to {e(after_s)}.</div>
           <form action="/goal/sweep" method="post">
@@ -732,7 +759,7 @@ async def home(
         else ""
     )
     meta_strip_html = (
-        f'<div class="meta-strip" style="margin:8px 0;padding:8px 12px;background:var(--sf-white);border:1px solid var(--border);border-radius:12px;">{savings_note}{skipped_note}</div>'
+        f'<div class="meta-strip" style="margin:8px 0;padding:8px 12px;background:var(--sf-white);border:1px solid var(--st);border-radius:12px;">{savings_note}{skipped_note}</div>'
         if (savings_note or skipped_note)
         else ""
     )
@@ -859,41 +886,58 @@ async def home(
     ]
     if snap["set_aside_paise"] > 0:
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Set aside</span><span class="num">− {e(format_inr(snap["set_aside_paise"]))}</span></div>'
+            f'<div class="calc-row is-deduct"><span>Set aside</span><span class="num">−{e(format_inr(snap["set_aside_paise"]))}</span></div>'
         )
     if snap["committed_bills_paise"] > 0:
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Upcoming bills</span><span class="num">− {e(format_inr(snap["committed_bills_paise"]))}</span></div>'
+            f'<div class="calc-row is-deduct"><span>Upcoming bills</span><span class="num">−{e(format_inr(snap["committed_bills_paise"]))}</span></div>'
         )
     if snap["unbilled_cc_paise"] > 0:
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Card dues</span><span class="num">− {e(format_inr(snap["unbilled_cc_paise"]))}</span></div>'
+            f'<div class="calc-row is-deduct"><span>Card dues</span><span class="num">−{e(format_inr(snap["unbilled_cc_paise"]))}</span></div>'
         )
     if snap["cap_active"]:
+        cap_start_paise = int(snap["cap_remaining_paise"]) + int(view.spent_today_paise)
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Spending limit left</span><span class="num">{e(format_inr(snap["cap_remaining_paise"]))}</span></div>'
+            f'<div class="calc-row is-deduct"><span>Limit cap (start)</span><span class="num">{e(format_inr(cap_start_paise))}</span></div>'
         )
     calc_rows_html.append(
         f'<div class="calc-row is-subtotal"><span>Available to spend</span><strong>{e(format_inr(pool_start_val))}</strong></div>'
     )
     calc_rows_html.append(
-        f'<div class="calc-row"><span>÷ {view.days_remaining} {day_word}</span><strong>{e(format_inr(view.opening_allowed_paise))} / day</strong></div>'
+        f'<div class="calc-row"><span>÷ {view.days_remaining} {day_word}</span><strong>{e(format_inr(view.opening_allowed_paise))}/day</strong></div>'
     )
-    if view.spent_today_paise > 0:
+    if active_period in {"weekly", "monthly"}:
+        period_lbl = "month" if active_period == "monthly" else "week"
+        if hero_spent_paise > 0:
+            calc_rows_html.append(
+                f'<div class="calc-row is-deduct"><span>Spent this {period_lbl}</span><span class="num">−{e(format_inr(hero_spent_paise))}</span></div>'
+            )
+        final_cls = "calc-row is-final is-over" if hero_is_over else "calc-row is-final"
+        final_lbl = f"Over this {period_lbl}" if hero_is_over else f"Left this {period_lbl}"
+        final_val = f"−{format_inr(abs(hero_rem_paise))}" if hero_is_over else format_inr(hero_rem_paise)
         calc_rows_html.append(
-            f'<div class="calc-row is-deduct"><span>Spent today</span><span class="num">− {e(format_inr(view.spent_today_paise))}</span></div>'
+            f'<div class="{final_cls}"><span>{final_lbl}</span><strong>{e(final_val)}</strong></div>'
         )
-    final_cls = "calc-row is-final is-over" if view.is_over else "calc-row is-final"
-    final_lbl = "Over today" if view.is_over else "Left today"
-    final_val = f"− {format_inr(abs(view.remaining_today_paise))}" if view.is_over else format_inr(view.remaining_today_paise)
-    calc_rows_html.append(
-        f'<div class="{final_cls}"><span>{final_lbl}</span><strong>{e(final_val)}</strong></div>'
-    )
+    else:
+        if view.spent_today_paise > 0:
+            calc_rows_html.append(
+                f'<div class="calc-row is-deduct"><span>Spent today</span><span class="num">−{e(format_inr(view.spent_today_paise))}</span></div>'
+            )
+        final_cls = "calc-row is-final is-over" if view.is_over else "calc-row is-final"
+        final_lbl = "Over today" if view.is_over else "Left today"
+        final_val = f"−{format_inr(abs(view.remaining_today_paise))}" if view.is_over else format_inr(view.remaining_today_paise)
+        calc_rows_html.append(
+            f'<div class="{final_cls}"><span>{final_lbl}</span><strong>{e(final_val)}</strong></div>'
+        )
+    acct_cnt_lbl = f"{len([a for a in accounts if str(a['account_type']) in {'spending', 'cash_pocket', 'upi_lite_pocket'}])} spending accounts"
+    calc_foot_html = f'{e(acct_cnt_lbl)} · Set each morning'
+    if target_paise > 0 and aside_sub_html:
+        calc_foot_html += f' · {aside_sub_html}'
     calc_panel_html = f"""
       <div id="calcSheet" class="calc-sheet" hidden>
         {"".join(calc_rows_html)}
-        <div class="calc-foot-note">{e(pool_sub)}{(' · ' + aside_sub_html) if target_paise > 0 else ''}</div>
-        <div class="calc-foot-note">{e(ui['safe_guide'])} {e(mode_info['note'])}{inv_note}</div>
+        <div class="calc-foot-note">{calc_foot_html}{e(inv_note)}</div>
       </div>"""
     chevron_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
 
@@ -948,7 +992,7 @@ async def home(
 
     capture_row_html = f"""
     <section class="home-cap-grid" aria-label="Quick capture">
-      <a href="/capture?tab=shot" class="home-cap-tile"><span class="home-cap-ico">{ico_scan}</span><span class="home-cap-lbl">Scan</span></a>
+      <a href="/capture?tab=shot" class="home-cap-tile"><span class="home-cap-ico">{ico_scan}</span><span class="home-cap-lbl">Receipt</span></a>
       <a href="/capture?tab=type" class="home-cap-tile"><span class="home-cap-ico">{ico_type}</span><span class="home-cap-lbl">Type</span></a>
       <a href="/capture?tab=income" class="home-cap-tile"><span class="home-cap-ico">{ico_inc}</span><span class="home-cap-lbl">Income</span></a>
       <a href="/buy" class="home-cap-tile"><span class="home-cap-ico">{ico_buy_lg}</span><span class="home-cap-lbl">Buy?</span></a>
@@ -985,6 +1029,7 @@ async def home(
           spent_value=spent_val_hero,
           action_html=audio_btn_html,
           footer_action_html=how_btn_html,
+          pace_pct=hero_pace_pct,
       )}
       {calc_panel_html}
       {audio_player_html}
@@ -1000,10 +1045,10 @@ async def home(
 
     <section style="margin-top:8px;">
       <div class="section-head">
-        <h2 class="section-title">{e(ui['tx_history'])}</h2>
+        <h2 class="section-title">Recent</h2>
         <a class="link-subtle" href="/logs">See all</a>
       </div>
-      {_render_date_grouped_activity(recent_txs, accounts_map)}
+      {_render_date_grouped_activity(recent_txs, accounts_map, day_totals_map, day_counts_map)}
     </section>
     {f'<div class="group-card pad" style="margin-top:14px;font-size:12.5px;color:var(--tx-2);">{e(brief_en)}</div>' if not spec.bulbul_supported else ''}
     """

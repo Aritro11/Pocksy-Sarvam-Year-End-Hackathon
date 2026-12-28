@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from app.db import get_active_display_lang, get_conn
 from app.domain import format_inr
 from app.i18n import get_ui_strings
-from app.routes.common import get_session_profile, topbar, user_avatar_link
+from app.routes.common import back_topbar, get_session_profile, topbar, user_avatar_link
 from app.ui import e, render_page, upi_row_avatar
 
 router = APIRouter()
@@ -88,13 +88,13 @@ async def logs_page(request: Request, q: str = "") -> HTMLResponse:
                 if r["kind"] == "expense" and r["direction"] == "debit"
             )
             items_html = ""
-            for idx, t in enumerate(day_rows, start=1):
+            for t in day_rows:
                 is_credit = t["direction"] == "credit"
                 is_neutral = t["kind"] in {"transfer", "card_payment", "pocket_topup", "bill_payment"}
                 amt_txt = (
-                    f"+ {format_inr(int(t['amount_paise']))}"
+                    f"+{format_inr(int(t['amount_paise']))}"
                     if (is_credit and not is_neutral)
-                    else (format_inr(int(t["amount_paise"])) if is_neutral else f"− {format_inr(int(t['amount_paise']))}")
+                    else (format_inr(int(t["amount_paise"])) if is_neutral else f"−{format_inr(int(t['amount_paise']))}")
                 )
                 amt_cls = "ledger-amt muted" if is_neutral else ("ledger-amt credit" if is_credit else "ledger-amt")
                 avatar = upi_row_avatar(
@@ -109,7 +109,7 @@ async def logs_page(request: Request, q: str = "") -> HTMLResponse:
                   <div class="ledger-left">
                     {avatar}
                     <div class="ledger-mid">
-                      <div class="ledger-title">{idx}. {e(t['payee'])}</div>
+                      <div class="ledger-title">{e(t['payee'])}</div>
                       <div class="ledger-meta">{e(t['category'])}</div>
                     </div>
                   </div>
@@ -117,7 +117,7 @@ async def logs_page(request: Request, q: str = "") -> HTMLResponse:
                     <div class="{amt_cls}">{e(amt_txt)}</div>
                   </div>
                 </a>"""
-            day_total_html = f'<div class="logs-day-total">{e(format_inr(day_spent))}</div>' if day_spent > 0 else ""
+            day_total_html = f'<div class="logs-day-total">{e(format_inr(day_spent))}</div>' if day_spent > 0 else '<div class="logs-day-total muted">Transfer</div>'
             day_blocks.append(
                 f"""<div class="logs-day-grid">
                   <div class="logs-day-rail">
@@ -141,14 +141,17 @@ async def logs_page(request: Request, q: str = "") -> HTMLResponse:
         else '<div class="empty">No entries logged yet.</div>'
     )
     body = f"""
-    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/logs")}
+    {back_topbar("/", "Home", user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/logs")}
     <div class="page-head" style="margin-bottom:10px;">
       <h1>Transactions</h1>
       <a href="/dues" class="btn-chip" style="text-decoration:none;">Dues</a>
     </div>
-    <form action="/logs" method="get" style="display:flex;gap:8px;margin-bottom:6px;">
-      <input type="search" name="q" value="{e(query)}" placeholder="Search payee or category…" class="logs-search" aria-label="Search transactions">
-      {f'<a href="/logs" class="btn-chip" style="height:40px;display:grid;place-items:center;text-decoration:none;">Clear</a>' if query else ''}
+    <form action="/logs" method="get" style="display:flex;gap:8px;margin-bottom:6px;align-items:center;">
+      <div class="logs-search-wrap">
+        <svg class="logs-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" name="q" value="{e(query)}" placeholder="Search payee or category…" class="logs-search" aria-label="Search transactions">
+      </div>
+      {f'<a href="/logs" class="btn-chip" style="height:40px;display:grid;place-items:center;text-decoration:none;flex-shrink:0;">Clear</a>' if query else ''}
     </form>
     {''.join(sections) or empty_msg}
     """

@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from app.db import (
     _now_iso,
+    compute_derived_balances,
     get_active_display_lang,
     get_conn,
     recalculate_today_snapshot,
@@ -28,6 +29,7 @@ from app.domain.daily_budget import (
 from app.i18n import get_ui_strings
 from app.routes.common import (
     SESSION_COOKIE_NAME,
+    back_topbar,
     get_session_profile,
     paise_to_input,
     topbar,
@@ -113,6 +115,7 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         ).fetchone()
         cur_month_adj = int(_ca_r["s"]) if _ca_r else 0
         next_month_adj = int(_na_r["s"]) if _na_r else 0
+        derived_by_acc = compute_derived_balances(conn, profile)["derived_by_acc"]
 
     notice = f'<div class="toast"><span>{e(msg)}</span></div>' if msg else ""
     cur_shape = normalize_cashflow_shape(
@@ -160,10 +163,10 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
           <div class="open-row-top">
             <div style="min-width:0;">
               <strong>{e(a['display_name'])}</strong>
-              <div class="micro">{e(_ACCOUNT_TYPE_LABELS.get(str(a['account_type']), str(a['account_type'])))} · {e(format_inr(int(a['balance_paise'])))}</div>
+              <div class="micro">{e(_ACCOUNT_TYPE_LABELS.get(str(a['account_type']), str(a['account_type'])))} · {e(format_inr(int(derived_by_acc.get(str(a['id']), a['balance_paise']))))}</div>
             </div>
             {f'''<form class="inline" action="/settings/accounts/{e(a['id'])}/delete" method="post" onsubmit="return confirm('Remove this account? Existing entries will become unassigned.');">
-              <button type="submit" class="btn-chip">Remove</button>
+              <button type="submit" class="btn-chip danger-text">Remove</button>
             </form>''' if can_delete_any else '<span class="micro">Primary</span>'}
           </div>
         </div>"""
@@ -198,14 +201,14 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
     </script>"""
 
     body = f"""
-    {topbar('<a href="/" class="btn-quiet" style="text-decoration:none;">Done</a>', display_lang=lang, next_url="/settings")}
+    {back_topbar("/", "Home", display_lang=lang, next_url="/settings")}
     <div class="page-head">
       <h1>Profile &amp; Data</h1>
       <a href="/ask/settings" class="btn-chip" style="text-decoration:none;">Pip Controls</a>
     </div>
     {notice}
 
-    <div class="section-head" style="margin-top:12px;"><h2 class="section-title">Profile</h2></div>
+    <div class="section-head" style="margin-top:20px;"><h2 class="section-title">Profile</h2></div>
     <form action="/settings/profile" method="post" class="group-card pad">
       <div class="field" style="margin-top:0;">
         <label for="s_name">Name</label>
@@ -235,7 +238,7 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
       </div>
       <div class="field">
         <label for="s_res">Your goal</label>
-        <input id="s_res" name="resolution_text" type="text" value="{e(profile['resolution_text'])}" required>
+        <textarea id="s_res" name="resolution_text" rows="2" required>{e(profile['resolution_text'])}</textarea>
       </div>
       <div id="setFixedFields">
         <div class="grid-2 field">
@@ -298,18 +301,16 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         Borrow extra from next month for events/festivals — or trim this month to give next month more. Total stays balanced.
         {f'<br><strong>This month:</strong> {"+" if cur_month_adj > 0 else "−"}{e(format_inr(abs(cur_month_adj)))} · <strong>Next month:</strong> {"+" if next_month_adj > 0 else "−"}{e(format_inr(abs(next_month_adj)))}' if (cur_month_adj != 0 or next_month_adj != 0) else ''}
       </div>
-      <div class="grid-2">
-        <div>
-          <label for="rb_amt">Amount (₹)</label>
-          <input id="rb_amt" name="amount" type="text" inputmode="decimal" placeholder="1,500" required>
-        </div>
-        <div>
-          <label for="rb_dir">Action</label>
-          <select id="rb_dir" name="direction">
-            <option value="borrow">Borrow from next month</option>
-            <option value="save">Carry forward to next month</option>
-          </select>
-        </div>
+      <div class="field" style="margin-top:0;">
+        <label for="rb_amt">Amount (₹)</label>
+        <input id="rb_amt" name="amount" type="text" inputmode="decimal" placeholder="1,500" required>
+      </div>
+      <div class="field">
+        <label for="rb_dir">Action</label>
+        <select id="rb_dir" name="direction">
+          <option value="borrow">Borrow from next month</option>
+          <option value="save">Carry forward to next month</option>
+        </select>
       </div>
       <div class="field">
         <label for="rb_note">Reason (optional)</label>
@@ -345,7 +346,12 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         <a href="/settings/export.json" class="btn-secondary" style="text-decoration:none;min-height:44px;font-size:14px;">Export JSON</a>
         <a href="/settings/export.csv" class="btn-secondary" style="text-decoration:none;min-height:44px;font-size:14px;">Export CSV</a>
       </div>
-      <form action="/settings/delete-data" method="post" style="margin-top:12px;" onsubmit="return confirm('Delete your profile, accounts, and all logged entries permanently?');">
+    </div>
+
+    <div class="section-head"><h2 class="section-title">Danger zone</h2></div>
+    <div class="group-card pad">
+      <div class="micro" style="margin-bottom:10px;">Permanently removes your profile, accounts, and all logged entries from this session.</div>
+      <form action="/settings/delete-data" method="post" onsubmit="return confirm('Delete your profile, accounts, and all logged entries permanently?');">
         <input type="hidden" name="confirm" value="yes">
         <button type="submit" class="btn-danger">Delete all data</button>
       </form>
@@ -641,7 +647,7 @@ async def edit_transaction_page(request: Request, tx_id: str) -> HTMLResponse:
     )
 
     body = f"""
-    {topbar('<a href="/" class="btn-quiet" style="text-decoration:none;">Cancel</a>', display_lang=lang, next_url="/")}
+    {back_topbar("/", "Home", display_lang=lang, next_url="/")}
     <div class="page-head">
       <h1>Edit entry</h1>
       <span class="pill">{e(str(tx['source']).capitalize())}</span>

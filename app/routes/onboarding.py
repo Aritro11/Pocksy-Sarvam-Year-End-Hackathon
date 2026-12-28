@@ -342,14 +342,16 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
 
       const addAcctBtn = document.getElementById('addAccountBtn');
       const acctsList = document.getElementById('onbAccountsList');
+      let extraAcctIdx = 2;
       if (addAcctBtn && acctsList) {{
         acctsList.querySelectorAll('.onb-acct-row').forEach(bindAccountRow);
         addAcctBtn.addEventListener('click', () => {{
+          extraAcctIdx += 1;
           const row = document.createElement('div');
           row.className = 'onb-acct-row';
           row.innerHTML =
-            '<input type="text" class="acct-name-inp" placeholder="Account name" aria-label="Account name">' +
-            '<input type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">' +
+            '<input id="acct_name_' + extraAcctIdx + '" name="acct_name_' + extraAcctIdx + '" type="text" class="acct-name-inp" placeholder="Account name" aria-label="Account name">' +
+            '<input id="acct_bal_' + extraAcctIdx + '" name="acct_bal_' + extraAcctIdx + '" type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">' +
             '<button type="button" class="acct-remove-btn" aria-label="Remove account">Remove</button>';
           acctsList.appendChild(row);
           bindAccountRow(row);
@@ -528,18 +530,27 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
     except (KeyError, ValueError):
         step_label_1 = "Step 1 of 3"
 
+    has_active_profile = profile is not None
+    back_to_app_html = (
+        '<a href="/" class="link-subtle" style="font-size:13px;font-weight:600;white-space:nowrap;">Back to app</a>'
+        if has_active_profile
+        else ""
+    )
     body = f"""
     <header class="topbar" style="position:static;margin-bottom:4px;">
       <div class="brand">
         <span class="brand-icon">{LOGO_SVG}</span>
         <span class="brand-wordmark">Pocksy<span class="brand-dot">.</span></span>
       </div>
-      <form action="/language" method="post" class="inline" id="onbLangForm">
-        <input type="hidden" name="next" value="/onboarding">
-        <select name="lang" class="lang-select" aria-label="Display language" onchange="this.form.submit()">
-          {build_lang_options_html(lang)}
-        </select>
-      </form>
+      <div class="topbar-right" style="gap:10px;">
+        {back_to_app_html}
+        <form action="/language" method="post" class="inline" id="onbLangForm">
+          <input type="hidden" name="next" value="/onboarding">
+          <select name="lang" class="lang-select" aria-label="Display language" onchange="this.form.submit()">
+            {build_lang_options_html(lang)}
+          </select>
+        </form>
+      </div>
     </header>
     {err_html}
 
@@ -667,12 +678,12 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
             <input id="accounts_json" name="accounts_json" type="hidden" value="">
             <div id="onbAccountsList" class="onb-accounts-list">
               <div class="onb-acct-row">
-                <input type="text" class="acct-name-inp" value="Bank account" placeholder="e.g. HDFC, SBI" aria-label="Account name">
-                <input type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">
+                <input id="acct_name_1" name="acct_name_1" type="text" class="acct-name-inp" value="Bank account" placeholder="e.g. HDFC, SBI" aria-label="Account name">
+                <input id="acct_bal_1" name="acct_bal_1" type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">
               </div>
               <div class="onb-acct-row">
-                <input type="text" class="acct-name-inp" value="Cash" placeholder="Cash" aria-label="Account name">
-                <input type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">
+                <input id="acct_name_2" name="acct_name_2" type="text" class="acct-name-inp" value="Cash" placeholder="Cash" aria-label="Account name">
+                <input id="acct_bal_2" name="acct_bal_2" type="text" class="acct-bal-inp" inputmode="decimal" placeholder="₹ 0" aria-label="Amount">
               </div>
             </div>
             <div class="onb-accounts-foot">

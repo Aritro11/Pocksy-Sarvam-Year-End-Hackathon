@@ -128,7 +128,7 @@ UI_EN: dict[str, str] = {
     "pending_invoices": "Pending invoices",
     "recurring_title": "Repeats",
     "pacing_title": "Spending pace",
-    "onb_headline": "Spend smarter, Save more",
+    "onb_headline": "Spend smarter, save more",
     "onb_audience": "Built for different income streams",
     "onb_try_demo": "Try live demo",
     "onb_start_fresh": "Start fresh",

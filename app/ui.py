@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.i18n import UI_EN, build_lang_options_html, get_lang_spec
 
-ASSET_VER = "20261228q"
+ASSET_VER = "20261228z"
 
 
 def e(val: object) -> str:
@@ -84,7 +84,7 @@ NAV_ICONS = {
 
 # Sarvam 6-family chromatic pastel tokens mapped cleanly to spend categories
 CAT_META: dict[str, tuple[str, str, str]] = {
-    "food": ("#b84f0a", "linear-gradient(145deg,#fffaf7,#fddcce)", '<path d="M3 11h18M5 11v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7M8 11V7a4 4 0 0 1 8 0v4"/>'),
+    "food": ("#b84f0a", "linear-gradient(145deg,#fffaf7,#fddcce)", '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>'),
     "transport": ("#212191", "linear-gradient(145deg,#fafcff,#d2dff9)", '<circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/><path d="M5 17H3v-5l2-5h12l2 5v5h-2m-8 0h6"/>'),
     "study": ("#393cc1", "linear-gradient(145deg,#f4f7ff,#dde7ff)", '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>'),
     "bills": ("#871f4b", "linear-gradient(145deg,#fceaf0,#f9d5e1)", '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>'),
@@ -149,9 +149,10 @@ def render_allowance_ruler(
     spent_value: str,
     action_html: str = "",
     footer_action_html: str = "",
+    pace_pct: int | None = None,
 ) -> str:
-    """Clean, flat-accent daily spend hero with inline summary and quiet actions."""
-    del remaining_paise
+    """Open editorial spend hero (Option B): quiet label, anchored figure + audio, pace ruler."""
+    del remaining_paise, fixed_label, fixed_value
     if opening_paise <= 0:
         spent_pct = 100 if spent_paise > 0 else 0
     else:
@@ -161,31 +162,42 @@ def render_allowance_ruler(
     fill_cls = "hero-bar-fill is-over" if is_over else "hero-bar-fill"
     status_cls = "hero-open-kicker is-over" if is_over else "hero-open-kicker"
     over_mark = '<div class="ruler-over" aria-hidden="true"></div>' if is_over else ""
-    parts = value_text.split(" ", 1)
-    big_num = parts[0]
-    unit_suffix = f'<span class="hero-open-unit">{e(parts[1])}</span>' if len(parts) > 1 else ""
+    pace_mark = (
+        f'<span class="hero-pace-tick" style="left:{max(2, min(98, int(pace_pct)))}%" aria-hidden="true"></span>'
+        if pace_pct is not None
+        else ""
+    )
+    big_num = value_text.split(" ", 1)[0]
+    if big_num.startswith("₹"):
+        amount_html = f'<span class="hero-cur">₹</span>{e(big_num[1:])}'
+    elif big_num.startswith("-₹") or big_num.startswith("−₹"):
+        amount_html = f'<span class="hero-cur">−₹</span>{e(big_num[2:])}'
+    else:
+        amount_html = e(big_num)
+    spent_lbl_clean = spent_label.lower() if spent_label.isascii() else spent_label
     return f"""
     <div class="{card_cls}">
-      <div class="hero-open-top">
-        <div class="{status_cls}">{e(kicker)}</div>
+      <div class="{status_cls}">{e(kicker)}</div>
+      <div class="hero-open-main">
+        <div class="{val_cls}">{amount_html}</div>
         {action_html}
       </div>
-      <div class="{val_cls}">{e(big_num)}{unit_suffix}</div>
       <div class="hero-bar-wrap" role="img" aria-label="Spent {spent_pct} percent of budget">
         <div class="hero-bar-track">
           <div class="{fill_cls}" style="width:{spent_pct}%"></div>
           {over_mark}
         </div>
+        {pace_mark}
       </div>
       <div class="hero-open-meta">
-        <span>{e(spent_label)} <strong>{e(spent_value)}</strong> of {e(fixed_value)}</span>
+        <span><strong>{e(spent_value)}</strong> {e(spent_lbl_clean)}</span>
         <span class="hero-open-sub">{e(sub_text)}</span>
       </div>
       {f'<div class="hero-open-foot">{footer_action_html}</div>' if footer_action_html else ''}
     </div>"""
 
 
-def render_mini_ring(percent: int | None, *, size: int = 40, on_dark: bool = False) -> str:
+def render_mini_ring(percent: int | None, *, size: int = 40, on_dark: bool = False, show_value: bool = True) -> str:
     """Crisp circular reconciliation indicator (supports light surfaces and dark twilight banners)."""
     r = (size - 6) / 2
     c = 2 * math.pi * r
@@ -202,6 +214,12 @@ def render_mini_ring(percent: int | None, *, size: int = 40, on_dark: bool = Fal
     track = "rgba(255,255,255,0.18)" if on_dark else "#ececf1"
     color = ("#a8dc7a" if clamped >= 85 else "#f9bb9e") if on_dark else ("#496d21" if clamped >= 85 else "#d5650f")
     txt_col = "#faf8f5" if on_dark else "#1f1f1f"
+    inner_svg = (
+        f'<text x="{center}" y="{center + 3.5}" text-anchor="middle" fill="{txt_col}" '
+        f'font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" font-weight="700">{clamped}</text>'
+        if show_value
+        else f'<path d="M{center - 5:.1f} {center:.1f}l3.5 3.5 6.5-7" fill="none" stroke="{color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
+    )
     return (
         f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" class="mini-ring" aria-hidden="true">'
         f'<circle cx="{center}" cy="{center}" r="{r:.1f}" fill="none" stroke="{track}" stroke-width="3.2"/>'
@@ -209,8 +227,7 @@ def render_mini_ring(percent: int | None, *, size: int = 40, on_dark: bool = Fal
         f'stroke="{color}" stroke-width="3.2" stroke-linecap="round" '
         f'transform="rotate(-90 {center} {center})" '
         f'stroke-dasharray="{c:.2f}" stroke-dashoffset="{offset:.2f}"/>'
-        f'<text x="{center}" y="{center + 3.5}" text-anchor="middle" fill="{txt_col}" '
-        f'font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" font-weight="700">{clamped}</text></svg>'
+        f'{inner_svg}</svg>'
     )
 
 
@@ -331,20 +348,26 @@ def render_page(
     strings = ui or UI_EN
     spec = get_lang_spec(display_lang)
     dir_attr = ' dir="rtl"' if spec.rtl else ""
-    shell_cls = f"app-shell page-{page_class or active_tab or 'default'}"
+    shell_cls = f"app-shell page-{page_class or active_tab or 'default'}{' is-demo' if is_demo else ''}"
     refresh_tag = (
         f'<meta http-equiv="refresh" content="{auto_refresh_sec}">'
         if auto_refresh_sec
         else ""
     )
-    demo_banner = (
-        f"""<div class="demo-strip">
-          <div class="demo-strip-inner">
-            <span class="demo-strip-label"><span class="sparkle-ico">{SPARKLE_SVG}</span><span>{e(strings['demo_profile'])}</span></span>
-            <a href="/onboarding">{e(strings['my_data'])}</a>
+    demo_banner = ""
+    drawer_demo_html = (
+        f"""<div class="drawer-demo-card">
+          <div class="drawer-demo-top">
+            <span class="demo-pill">{e(strings['demo_profile'])}</span>
           </div>
+          <a href="/onboarding" class="drawer-demo-link">{e(strings['my_data'])} &rsaquo;</a>
         </div>"""
         if is_demo
+        else ""
+    )
+    drawer_foot_html = (
+        '<div class="drawer-foot"><a href="/onboarding" class="drawer-foot-link">Start fresh or switch profile</a></div>'
+        if not is_demo
         else ""
     )
     watermark_html = (
@@ -360,11 +383,15 @@ def render_page(
 
         add_cls = "tabbar-add active" if active_tab == "capture" else "tabbar-add"
         nav_html = f"""
+        <div class="tabbar-mask" aria-hidden="true"></div>
         <nav class="tabbar-wrap" aria-label="Primary navigation">
           <div class="tabbar">
             {_tab("/", strings['nav_home'], "home")}
             {_tab("/plan", "Plan", "plan")}
-            <button type="button" class="{add_cls}" id="globalVoiceBtn" data-voice-trigger aria-label="Record voice expense">{NAV_ICONS["capture"]}</button>
+            <button type="button" class="tabbar-mic{ ' active' if active_tab == 'capture' else '' }" id="globalVoiceBtn" data-voice-trigger aria-label="Speak to log expense">
+              <span class="tabbar-mic-slot"><span class="tabbar-mic-circle">{NAV_ICONS["capture"]}</span></span>
+              <span class="tabbar-mic-lbl">Speak</span>
+            </button>
             {_tab("/review", strings['nav_review'], "review")}
             {_tab("/ask", strings['nav_ask'], "ask")}
           </div>
@@ -372,6 +399,7 @@ def render_page(
         <div class="voice-sheet-layer" id="voiceSheetLayer" hidden>
           <div class="voice-sheet-backdrop" id="voiceSheetBackdrop"></div>
           <div class="voice-sheet" id="voiceSheet" role="dialog" aria-modal="true" aria-label="Voice capture">
+            <div class="vs-handle" aria-hidden="true"></div>
             <div class="vs-orb-wrap" id="vsOrbWrap">
               <span class="vs-ring r1" aria-hidden="true"></span>
               <span class="vs-ring r2" aria-hidden="true"></span>
@@ -395,14 +423,16 @@ def render_page(
               <span class="drawer-title">Menu</span>
               <button type="button" class="drawer-close" data-close-drawer aria-label="Close menu">&times;</button>
             </div>
+            {drawer_demo_html}
             <nav class="drawer-links">
-              <a href="/logs" class="drawer-link"><span>Transactions</span><span class="drawer-sub">Searchable history</span></a>
-              <a href="/dues" class="drawer-link"><span>Dues</span><span class="drawer-sub">Money lent &amp; borrowed</span></a>
-              <a href="/buy" class="drawer-link"><span>Buy? calculator</span><span class="drawer-sub">Check before spending</span></a>
+              <a href="/logs" class="drawer-link"><span class="drawer-link-row"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Transactions</span></span><span class="drawer-sub">Searchable history</span></a>
+              <a href="/dues" class="drawer-link"><span class="drawer-link-row"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Dues</span></span><span class="drawer-sub">Money lent &amp; borrowed</span></a>
+              <a href="/buy" class="drawer-link"><span class="drawer-link-row"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12M6 8h12M6 13h3a4 4 0 0 0 0-8M14 21l-5-8"/></svg><span>Buy? calculator</span></span><span class="drawer-sub">Check before spending</span></a>
               <div class="drawer-sep"></div>
-              <a href="/settings" class="drawer-link"><span>Settings</span><span class="drawer-sub">Profile, accounts &amp; limits</span></a>
-              <a href="/ask/settings" class="drawer-link"><span>Pip Controls</span><span class="drawer-sub">Permissions &amp; activity</span></a>
+              <a href="/settings" class="drawer-link"><span class="drawer-link-row"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span></span><span class="drawer-sub">Profile, accounts &amp; limits</span></a>
+              <a href="/ask/settings" class="drawer-link"><span class="drawer-link-row"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Pip Controls</span></span><span class="drawer-sub">Permissions &amp; activity</span></a>
             </nav>
+            {drawer_foot_html}
           </aside>
         </div>"""
 
@@ -410,7 +440,7 @@ def render_page(
 <html lang="{e(spec.code)}"{dir_attr}>
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#fcfcfc">
   <meta name="description" content="Know what you can spend today and make your money last.">
   {refresh_tag}
@@ -419,7 +449,7 @@ def render_page(
   <link rel="icon" href="/static/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/app.css?v={ASSET_VER}">
 </head>
 <body>

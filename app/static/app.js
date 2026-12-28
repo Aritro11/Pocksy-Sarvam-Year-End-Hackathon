@@ -43,6 +43,11 @@
         if (typeof btn.scrollIntoView === "function") {
           btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
         }
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("tab", target);
+          window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+        } catch (_e) {}
       });
     });
   });

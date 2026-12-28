@@ -129,9 +129,10 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         acct_sub = f"{gap_txt}, {oldest_txt.lower()}"
 
     def _utab(key: str, label: str, badge_count: int = 0) -> str:
-        cls = "utab active" if active == key else "utab"
+        is_active = active == key
+        cls = "utab active" if is_active else "utab"
         badge = f'<span class="tab-badge">{badge_count}</span>' if badge_count else ""
-        return f'<button type="button" class="{cls}" data-tab="{key}">{e(label)}{badge}</button>'
+        return f'<button type="button" role="tab" aria-selected="{"true" if is_active else "false"}" class="{cls}" data-tab="{key}">{e(label)}{badge}</button>'
 
     def _pane(key: str) -> str:
         return "pane active" if active == key else "pane"
@@ -437,18 +438,19 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     if worth_sum["not_worth_count"] > 0:
         items_li = "".join(f'<div class="micro" style="margin-top:4px;">{e(line)}</div>' for line in worth_sum["leak_lines"])
         promise_cta = (
-            f"""<form action="/promises/from-leak" method="post" style="margin-top:12px;">
+            f"""<form action="/promises/from-leak" method="post" style="margin-top:10px;">
               <input type="hidden" name="text" value="{e(worth_sum['suggested_promise'])}">
-              <button type="submit" class="btn-chip primary wrap-pill">Use as next week’s promise: “{e(worth_sum['suggested_promise'])}”</button>
+              <div class="micro" style="margin-bottom:6px;color:var(--tx-2);">Suggested promise: <strong>“{e(worth_sum['suggested_promise'])}”</strong></div>
+              <button type="submit" class="btn-chip primary">Set as next week’s promise</button>
             </form>"""
             if worth_sum["suggested_promise"]
             else ""
         )
         leak_lines_html = f"""
         <div class="leak-card">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
-            <strong style="font-family:var(--font-display);font-size:19px;font-weight:500;color:var(--orange-900);">{e(format_inr(worth_sum['not_worth_total_paise']))} marked not worth it</strong>
-            <span class="pill warn">{worth_sum['not_worth_count']} of {worth_sum['not_worth_count'] + worth_sum['worth_count']} marked no</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-family:var(--font-display);font-size:19px;font-weight:500;line-height:1.25;color:var(--orange-900);">{e(format_inr(worth_sum['not_worth_total_paise']))} rated low</strong>
+            <span class="pill warn" style="white-space:nowrap;">{worth_sum['not_worth_count']} of {worth_sum['not_worth_count'] + worth_sum['worth_count']} low</span>
           </div>
           {items_li}
           {promise_cta}
@@ -459,7 +461,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
 
     star_svg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/></svg>'
 
-    def _worth_row(t: Any) -> str:
+    def _worth_row(t: Any, *, is_rated: bool = False) -> str:
         raw_r = t["worth_it_rating"] if "worth_it_rating" in t.keys() else None
         if raw_r is None:
             rating = 5 if t["worth_it"] == "yes" else (1 if t["worth_it"] == "no" else 0)
@@ -475,48 +477,58 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
             f'</form>'
             for n in range(1, 6)
         )
-        note_html = ""
-        if rating > 0:
-            chips = (
-                ("Impulse", "Late night", "Not needed", "Quality issue")
-                if rating <= 3
-                else ("Needed it", "Good value", "Planned buy")
-            )
-            chip_btns = "".join(
-                f'<button type="button" class="btn-chip worth-chip" data-tx="{e(t["id"])}" data-chip="{e(ch)}">{e(ch)}</button>'
-                for ch in chips
-            )
-            note_html = (
-                f'<form class="worth-note-form" action="/transactions/{e(t["id"])}/worth-note" method="post">'
-                f'<div class="chip-row" style="margin-bottom:6px;">{chip_btns}</div>'
-                f'<div style="display:flex;gap:6px;">'
-                f'<input id="wn-{e(t["id"])}" name="note" type="text" maxlength="120" value="{e(note_val)}" placeholder="Why? (optional)" style="height:32px;font-size:12.5px;">'
-                f'<button type="submit" class="btn-chip" style="height:32px;flex-shrink:0;">Save</button>'
-                f'</div>'
-                f'</form>'
-            )
+        if not is_rated:
+            return f"""
+            <div class="worth-item worth-item-stack">
+              <a href="/transactions/{e(t['id'])}/edit" class="worth-head-link">
+                {avatar}
+                <div class="worth-head-mid">
+                  <div class="worth-title">{e(t['payee'])}</div>
+                  <div class="ledger-meta">{e(format_inr(int(t['amount_paise'])))}, {e(friendly_date(str(t['date_iso'])))}</div>
+                </div>
+              </a>
+              <div class="star-row worth-stars-indent" role="group" aria-label="Satisfaction rating">{stars_html}</div>
+            </div>"""
+        chips = (
+            ("Impulse", "Late night", "Not needed", "Quality issue")
+            if rating <= 3
+            else ("Needed it", "Good value", "Planned buy")
+        )
+        chip_btns = "".join(
+            f'<button type="button" class="btn-chip worth-chip" data-tx="{e(t["id"])}" data-chip="{e(ch)}">{e(ch)}</button>'
+            for ch in chips
+        )
+        star_text = "★" * rating + "☆" * max(0, 5 - rating)
+        note_preview = f" · {note_val}" if note_val else ""
         return f"""
-        <div class="worth-item">
-          <div class="ledger-row" style="border-bottom:none;padding-bottom:{'4px' if rating > 0 else '12px'};">
-            <a href="/transactions/{e(t['id'])}/edit" class="ledger-left ledger-edit-link" aria-label="Edit {e(t['payee'])}">
-              {avatar}
-              <div class="ledger-mid">
-                <div class="ledger-title">{e(t['payee'])}</div>
-                <div class="ledger-meta">{e(format_inr(int(t['amount_paise'])))}, {e(friendly_date(str(t['date_iso'])))}</div>
+        <details class="worth-item worth-rated-item">
+          <summary class="worth-rated-sum">
+            {avatar}
+            <div class="worth-head-mid">
+              <div class="worth-title">{e(t['payee'])}</div>
+              <div class="ledger-meta">{e(format_inr(int(t['amount_paise'])))}, {e(friendly_date(str(t['date_iso'])))}{e(note_preview)}</div>
+            </div>
+            <span class="worth-star-pill" aria-label="{rating} out of 5 stars">{star_text}</span>
+          </summary>
+          <div class="worth-rated-body">
+            <div class="star-row" role="group" aria-label="Change rating" style="margin-bottom:8px;">{stars_html}</div>
+            <form class="worth-note-form" style="padding:0;" action="/transactions/{e(t["id"])}/worth-note" method="post">
+              <div class="chip-row" style="margin-bottom:8px;">{chip_btns}</div>
+              <div style="display:flex;gap:6px;">
+                <input id="wn-{e(t["id"])}" name="note" type="text" maxlength="120" value="{e(note_val)}" placeholder="Why? (optional)" style="height:36px;font-size:13px;">
+                <button type="submit" class="btn-chip" style="height:36px;flex-shrink:0;">Save</button>
               </div>
-            </a>
-            <div class="star-row" role="group" aria-label="Satisfaction rating">{stars_html}</div>
+            </form>
           </div>
-          {note_html}
-        </div>"""
+        </details>"""
 
     worth_parts: list[str] = [leak_lines_html]
     if unrated:
         worth_parts.append(f'<div class="sub-group-label" style="padding-top:8px;"><span>To rate</span><span>{len(unrated)}</span></div>')
-        worth_parts.extend(_worth_row(t) for t in unrated)
+        worth_parts.extend(_worth_row(t, is_rated=False) for t in unrated)
     if rated:
         worth_parts.append(f'<div class="sub-group-label"><span>Rated</span><span>{len(rated)}</span></div>')
-        worth_parts.extend(_worth_row(t) for t in rated)
+        worth_parts.extend(_worth_row(t, is_rated=True) for t in rated)
     worth_html = "".join(worth_parts) or '<div class="empty">No expenses to rate yet.</div>'
 
     consistency = compute_rolling_consistency(
@@ -739,7 +751,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
 
     <div id="pane-balances" class="{_pane('balances')}">
       <div class="rev-check-bar">
-        {render_mini_ring(accounted['percent'], size=40, on_dark=False)}
+        {render_mini_ring(accounted['percent'], size=40, on_dark=False, show_value=False)}
         <div style="min-width:0;flex:1;">
           <div class="rev-check-title">{e(acct_title)}</div>
           <div class="rev-check-sub">{e(acct_sub)}</div>
@@ -783,7 +795,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
       <div class="section-head"><h2 class="section-title">By category</h2></div>
       <div class="flat-list" style="padding:4px 0;">{cat_bars}</div>
 
-      <div class="section-head"><h2 class="section-title">{e(ui['recurring_title'])}</h2></div>
+      <div class="section-head"><h2 class="section-title">Repeat spends</h2></div>
       <div class="flat-list">{rec_html}</div>
     </div>
 

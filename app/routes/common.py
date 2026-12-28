@@ -119,7 +119,27 @@ def topbar(right_html: str = "", *, display_lang: str = "en-IN", next_url: str =
       <a href="/" class="brand">
         <span class="brand-icon">{LOGO_SVG}</span>
         <span class="brand-wordmark">Pocksy<span class="brand-dot">.</span></span>
+        <span class="demo-chip">Demo</span>
       </a>
+      <div class="topbar-right">
+        {render_lang_picker(display_lang, next_url)}
+        {right_html}
+      </div>
+    </header>"""
+
+
+def back_topbar(
+    back_href: str,
+    back_label: str = "Back",
+    right_html: str = "",
+    *,
+    display_lang: str = "en-IN",
+    next_url: str = "/",
+) -> str:
+    chev = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>'
+    return f"""
+    <header class="topbar">
+      <a href="{e(back_href)}" class="topbar-back" aria-label="{e(back_label)}">{chev}<span>{e(back_label)}</span></a>
       <div class="topbar-right">
         {render_lang_picker(display_lang, next_url)}
         {right_html}
