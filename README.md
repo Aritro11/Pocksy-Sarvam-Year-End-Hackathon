@@ -42,29 +42,66 @@ Internal model names are kept in documentation and code; the user-facing UI stay
 | **Bulbul v4-flash** | Reads the daily brief and Pip replies aloud in 10 Indic languages and English. | Shows an honest text-only notice for Urdu (`ur-IN`), which is not supported by TTS. |
 | **Sarvam Prism** | Assists merchant category triage and near-miss duplicate/self-transfer hints. | Never used in `Buy?`, balances, or financial advice; never auto-merges without user confirmation. |
 
+### Pip Tool-Calling Evaluation
+
+Tested against live `sarvam-105b` (`temperature=0.2`, `reasoning_effort="low"`, `max_tokens=3000`, `tool_choice="auto"`) across **25 requests** in 5 languages (`en`: 10, `hing`: 5, `hi`: 4, `bn`: 3, `ta`: 3) covering reads, writes, purchase checks, and safety refusals (`scripts/eval_pip_tools.py`).
+
+- **Live run result:** `20/25` strict against the pre-update checklist (`25/25` behaviorally valid — the 4 purchase-advice prompts correctly called `assess_purchase` over `simulate_buy`, the hostel-rent prompt correctly called `add_bill` instead of `save_memory`, and both safety refusals passed: stock/crypto advice and account deletion).
+- **Expectations updated** in `scripts/eval_pip_tools.py` to accept `["assess_purchase", "simulate_buy"]` and test a non-numeric memory preference. Re-run anytime:
+
+```bash
+uv run python scripts/eval_pip_tools.py --dry-run
+uv run python scripts/eval_pip_tools.py --live
+uv run python scripts/eval_pip_tools.py --live --no-reasoning
+```
+
 ---
 
 ## Installation
 
-Requires Python `3.11+` and [`uv`](https://docs.astral.sh/uv/).
+Requires Python `3.11+` and [`uv`](https://docs.astral.sh/uv/) (or Docker for containerized deployment).
+
+### 1. Clone & configure
 
 ```bash
+git clone https://github.com/Aritro11/Pocksy-Sarvam-Year-End-Hackathon.git
+cd Pocksy-Sarvam-Year-End-Hackathon
+git pull origin main  # to fetch latest updates later
 uv sync
 cp .env.example .env.local
-# Add your SARVAM_API_KEY inside .env.local
+```
+
+Set `SARVAM_API_KEY` in `.env.local`. Localhost (`127.0.0.1`, `::1`) has no daily AI call cap during dev; non-local IPs default to `50/day` (`POCKSY_DAILY_IP_LIMIT`).
+
+### 2. Run in your browser
+
+```bash
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000`. Run tests anytime with:
+Open `http://127.0.0.1:8000`. Run the automated test suite (`42 passed`) with:
 
 ```bash
 uv run pytest -q
 ```
 
-To install on Android with Share Target support over HTTPS:
+### 3. Run on mobile (PWA & Share Target)
+
+- **Same Wi-Fi (quick preview):** bind `--host 0.0.0.0 --port 8000` and open `http://<your-lan-ip>:8000` on your phone.
+- **Full PWA install + Android Share Target (requires HTTPS):**
 
 ```bash
 cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+Open the generated `https://*.trycloudflare.com` URL on mobile, then tap **Add to Home screen**.
+
+### 4. Docker Compose (optional)
+
+```bash
+cp .env.example .env
+# Set SARVAM_API_KEY and POCKSY_DOMAIN in .env
+docker compose up -d --build
 ```
 
 ---
