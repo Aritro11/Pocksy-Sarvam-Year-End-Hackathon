@@ -51,7 +51,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert "₹260 today" in home.text
     assert "Available to spend" in home.text
     assert "₹5,500" in home.text
-    assert "Steady daily pacing toward a 2-month cushion" in c.get("/review?tab=bills").text
+    assert "Plan" in home.text
     assert "<span>Daily limit ₹500</span>" in home.text
     assert "3 items need a quick check" in home.text
     rev_text = c.get("/review?tab=balances").text
@@ -80,20 +80,22 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert imp.status_code == 303
     assert "Imported+1+new,+merged+1+exact+UTR+matches" in imp.headers["location"]
 
-    # Review tabs render Bills, Insights (recurring StreamBox OTT + SVG pacing), Promise progress, Worth it? leaks
+    # Review tabs render Insights (recurring StreamBox OTT + SVG pacing) and Worth it? leaks; Plan renders Goals, Promises, Recurring
     rev = c.get("/review")
     assert rev.status_code == 200
-    assert "Goals &amp; Bills" in rev.text
-    assert "Wi-Fi broadband" in rev.text
     assert "StreamBox OTT" in rev.text
     assert "marked not worth it" in rev.text
     assert "Use as next week" in rev.text
-    assert "Kept" in rev.text and "Partial" in rev.text and "Missed" in rev.text
+    plan = c.get("/plan")
+    assert plan.status_code == 200
+    assert "Goals" in plan.text
+    assert "Wi-Fi broadband" in plan.text
+    assert "Kept" in plan.text and "Partial" in plan.text and "Missed" in plan.text
 
     # Add a bill and confirm Fixed/Tomorrow pool recalculates immediately
     b_res = c.post("/review/bills", data={"name": "Hostel mess", "amount": "500", "due_date_iso": "2026-12-29"})
     assert b_res.status_code == 303
-    rev_after_bill = c.get("/review?tab=bills")
+    rev_after_bill = c.get("/plan?tab=recurring")
     assert "Hostel mess" in rev_after_bill.text
 
     # Mid-day confirmed inflow updates tomorrow preview while keeping today's recalculated fixed target locked
@@ -178,7 +180,8 @@ def test_csv_import_keeps_pending_check_without_baseline(tmp_path: Path, monkeyp
     home = c.get("/").text
     rev = c.get("/review?tab=balances").text
     assert "Check balance" in rev
-    assert "Irregular · Save first" in c.get("/review?tab=bills").text
+    assert c.get("/review?tab=bills").status_code == 303
+    assert "Plan" in c.get("/plan?tab=goals").text
     # Statement row dated before onboarding checkpoint must NOT lower ₹5,000 balance
     assert "₹5,000" in home
 
@@ -1050,11 +1053,10 @@ def test_remaining_items_11_to_14(tmp_path: Path, monkeypatch) -> None:
         )
         conn.commit()
     c.post("/buy/skip", data={"amount": "1200", "item_name": "Headphones"})
-    rev_bills = c.get("/review?tab=bills").text
+    rev_bills = c.get("/plan?tab=goals").text
     assert f"Saved in {month_label}" in rev_bills
     assert "₹350" in rev_bills
-    assert "1 leftover sweep" in rev_bills
-    assert "Avoided in Buy?: ₹1,200" in rev_bills
+    assert "from leftover" in rev_bills
 
     # Item 12: Buy? drops Spread over 3d / After inflow bars
     buy_txt = c.get("/buy?amount=1500&item=Jacket").text
@@ -1341,7 +1343,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap["goal_pacing"]["required_per_day_paise"] == 10000  # ₹3,000 left over 30d = ₹100/day
 
     home_html = c.get("/").text
-    assert "Fixed · Limit" in c.get("/review?tab=bills").text
+    assert "Limit:" in home_html
     assert "Need ₹100/day" in home_html
 
     # Buy? shows goal acceleration line
@@ -1354,7 +1356,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
         ms = db_module.get_monthly_savings_summary(conn, _client_profile(c))
     assert ms["locked_month_paise"] == 120000
     assert ms["total_saved_month_paise"] == 120000
-    assert "₹1,200" in c.get("/review?tab=bills").text
+    assert "₹1,200" in c.get("/plan?tab=goals").text
 
     # B) Irregular x Save first (uses target_runway_days, no fake payday/overdue warning)
     c2 = _reset_db(tmp_path / "irreg", monkeypatch)
@@ -1382,7 +1384,6 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap2["view"].opening_allowed_paise == 50000  # ₹20,000 / 40d = ₹500/day
     assert snap2["runway_days"] == 40
     irreg_home = c2.get("/").text
-    assert "Irregular · Save first" in c2.get("/review?tab=bills").text
     assert "Lasts ~40d at this pace." in irreg_home
     assert "Has your money arrived?" not in irreg_home
 
@@ -1412,7 +1413,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap3["saving_style"] == "spend_cap"
     assert snap3["floor_amount_paise"] == 1000000
     assert snap3["cycle_cap_paise"] == 700000
-    assert "Mixed · Spending limit" in c2.get("/review?tab=bills").text
+    assert "Limit:" in c2.get("/").text
 
     # D) Review /budget-style route updates saving style cleanly
     c2.post(
@@ -1655,8 +1656,9 @@ def test_phase3a_goals_buffer_lock_and_main_focus(tmp_path: Path, monkeypatch) -
     # 1) Mixed mode base income hint on /capture?tab=income
     assert "₹10,000 base" in c.get("/capture?tab=income").text
 
-    # 2) main_problem wired into Review -> Promise starter & Pip system prompt
-    assert "Max 4 late-night orders this week (next: 2)" in c.get("/review?tab=promise").text
+    # 2) main_problem wired into Pip system prompt & onboarding auto-activates promise on /plan?tab=promises
+    assert c.get("/review?tab=promise").status_code == 303
+    assert "End the month with" in c.get("/plan?tab=promises").text or "Active promise" in c.get("/plan?tab=promises").text
     with db_module.get_conn() as conn:
         st = db_module.get_agent_settings(conn, pid)
         assert "Main focus: Impulse buys" in pip_mod._build_system_prompt(conn, prof, st, display_lang="en-IN")
@@ -1755,9 +1757,10 @@ def test_phase3b_structured_promise_routes_and_one_off_flag(tmp_path: Path, monk
         tx_id = str(conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND payee = 'Lunch'", (pid,)).fetchone()["id"])
         pr_id = str(conn.execute("SELECT id FROM promises WHERE profile_id = ? AND outcome = 'active'", (pid,)).fetchone()["id"])
 
-    # Home shows structured promise progress
-    assert "1 / 4 used" in c.get("/review?tab=promise").text
-    assert "Step down to 2" in c.get("/review?tab=promise").text
+    # Plan -> Promises shows structured promise progress (no taper buttons)
+    p_page = c.get("/plan?tab=promises").text
+    assert "1 / 4 used" in p_page
+    assert "Step down to 2" not in p_page
 
     # Mark Lunch as one-off via Transaction Edit: excluded from promise count, STILL deducted from balance!
     c.post(
@@ -1775,16 +1778,8 @@ def test_phase3b_structured_promise_routes_and_one_off_flag(tmp_path: Path, monk
     with db_module.get_conn() as conn:
         snap = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
     assert snap["spending_balance_paise"] == 985000  # Real cash STILL reduced!
-    p_html = c.get("/review?tab=promise").text
+    p_html = c.get("/plan?tab=promises").text
     assert "0 / 4 used" in p_html
-    assert "1 one-off (₹150)" in p_html
-
-    # Step down taper updates max_count from 4 -> 2
-    c.post(f"/promises/{pr_id}/taper", data={"action": "step_down"})
-    with db_module.get_conn() as conn:
-        pr = conn.execute("SELECT max_count, next_period_target FROM promises WHERE id = ?", (pr_id,)).fetchone()
-    assert int(pr["max_count"]) == 2
-    assert int(pr["next_period_target"]) == 1
 
     # Custom habit check-in
     c.post("/promises", data={"text": "Bring tiffin", "rule_type": "custom_habit"})
@@ -1792,7 +1787,7 @@ def test_phase3b_structured_promise_routes_and_one_off_flag(tmp_path: Path, monk
         pr2 = conn.execute("SELECT id FROM promises WHERE profile_id = ? AND text = 'Bring tiffin'", (pid,)).fetchone()
         pr2_id = str(pr2["id"])
     c.post(f"/promises/{pr2_id}/checkin")
-    assert "Done today" in c.get("/review?tab=promise").text
+    assert "Done today" in c.get("/plan?tab=promises").text
 
 
 def test_phase3c_proactive_home_snooze_chips_and_shortcuts(tmp_path: Path, monkeypatch) -> None:
@@ -1816,13 +1811,9 @@ def test_phase3c_proactive_home_snooze_chips_and_shortcuts(tmp_path: Path, monke
             "display_lang": "en-IN",
         },
     )
-    # Day-1 Home shows starter_focus proactive card
+    # Day-1 Home shows auto-activated promise from onboarding resolution
     h1 = c.get("/").text
-    assert "Start with your focus: Small daily spends" in h1
-
-    # Snooze hides the starter_focus card
-    c.post("/proactive/snooze", data={"rule_key": "starter_focus", "entity_id": "onb"})
-    assert "Start with your focus: Small daily spends" not in c.get("/").text
+    assert "Save ₹2,000 monthly" in h1
 
     # 1-tap frequent spend chips appear after 2 identical small spends
     c.post("/capture/manual", data={"amount": "20", "payee": "Chai", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
@@ -1837,6 +1828,91 @@ def test_phase3c_proactive_home_snooze_chips_and_shortcuts(tmp_path: Path, monke
         data={"enabled": "1", "proactive_enabled": "0", "cap_ledger": "ask", "cap_bills_promises": "ask", "cap_budget_goals": "ask", "cap_memory": "ask"},
     )
     assert "past due" not in c.get("/").text
+
+
+def test_mvp_plan_floor_period_stars_and_proactive_pip(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    # 1) Onboarding with balance_floor + weekly view + auto-activated promise
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Kiran",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "balance_floor",
+            "balance_floor": "5000",
+            "budget_period": "weekly",
+            "main_problem": "Impulse buys",
+            "resolution_text": "No late-night food orders",
+            "starting_balance": "15000",
+            "next_inflow_date": (date.today() + timedelta(days=10)).isoformat(),
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    with db_module.get_conn() as conn:
+        snap = db_module.get_or_lock_today_snapshot(conn, prof)
+        assert snap["saving_style"] == "balance_floor"
+        assert snap["effective_floor_paise"] == 500000
+        assert snap["cash_pool_paise"] == 1000000  # ₹15k - ₹5k floor
+        assert snap["view"].opening_allowed_paise == 100000  # ₹10k / 10 days = ₹1,000/day
+        assert snap["period_view"]["period"] == "weekly"
+        assert snap["period_view"]["opening_paise"] == 700000  # ₹1,000/day * 7
+
+        # Auto-activated promise exists on day 1
+        pr = conn.execute("SELECT * FROM promises WHERE profile_id = ? AND outcome = 'active'", (pid,)).fetchone()
+        assert pr is not None and "No late-night food orders" in str(pr["text"])
+
+    home = c.get("/").text
+    assert "Safe this week" in home
+    assert "Balance floor: ₹5,000" in home
+    assert "No late-night food orders" in home
+
+    # 2) Recurring expense pause/resume (gym skip holds ₹0)
+    c.post("/review/bills", data={"name": "Gym", "amount": "1200", "due_date_iso": (date.today() + timedelta(days=3)).isoformat()})
+    with db_module.get_conn() as conn:
+        bid = str(conn.execute("SELECT id FROM recurring_bills WHERE profile_id = ? AND name = 'Gym'", (pid,)).fetchone()["id"])
+        assert db_module.get_or_lock_today_snapshot(conn, _client_profile(c))["committed_bills_paise"] == 120000
+    c.post(f"/plan/recurring/{bid}/pause")
+    with db_module.get_conn() as conn:
+        assert db_module.get_or_lock_today_snapshot(conn, _client_profile(c))["committed_bills_paise"] == 0
+    assert "Skipped" in c.get("/plan?tab=recurring").text
+
+    # 3) 5-star Worth-it rating + optional note feeds Pip system prompt
+    c.post("/capture/manual", data={"amount": "450", "payee": "Midnight pizza", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
+    with db_module.get_conn() as conn:
+        tx_id = str(conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND payee = 'Midnight pizza'", (pid,)).fetchone()["id"])
+    c.post(f"/transactions/{tx_id}/worth", data={"rating": "2"})
+    c.post(f"/transactions/{tx_id}/worth-note", data={"note": "Bored late night"})
+    with db_module.get_conn() as conn:
+        row = conn.execute("SELECT worth_it, worth_it_rating, worth_it_note FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        assert row["worth_it"] == "no" and int(row["worth_it_rating"]) == 2 and row["worth_it_note"] == "Bored late night"
+        st = db_module.get_agent_settings(conn, pid)
+        sys_p = pip_mod._build_system_prompt(conn, _client_profile(c), st, display_lang="en-IN")
+        assert "2/5 stars" in sys_p and "Bored late night" in sys_p
+
+    # 4) Proactive Pip: leftover sweep -> suggests funding top Must goal
+    c.post("/review/goals", data={"name": "Laptop", "target": "5000", "kind": "save_goal", "priority": "must"})
+    with db_module.get_conn() as conn:
+        conn.execute("UPDATE profiles SET set_aside_paise = 200000 WHERE id = ?", (pid,))
+        conn.commit()
+        out = pip_mod.trigger_proactive_sweep_goal_suggestion(conn, _client_profile(c), swept_paise=50000)
+        assert out is not None and out["alloc_paise"] == 50000
+        act = conn.execute("SELECT action_type, summary_text FROM agent_pending_actions WHERE id = ?", (out["action_id"],)).fetchone()
+        assert act["action_type"] == "fund_goal" and "Laptop" in str(act["summary_text"])
+
+    # 5) Proactive Pip: promise near/crossed heads-up
+    c.post("/promises", data={"text": "Food under ₹500", "rule_type": "category_cap", "category": "Food", "limit": "500", "period": "week"})
+    with db_module.get_conn() as conn:
+        p_out = pip_mod.trigger_proactive_promise_check(conn, _client_profile(c))
+        assert p_out is not None and p_out["status"] == "near"
+        # Deduped on same day
+        assert pip_mod.trigger_proactive_promise_check(conn, _client_profile(c)) is None
 
 
 def test_onboarding_multi_account_and_spending_limit(tmp_path: Path, monkeypatch) -> None:

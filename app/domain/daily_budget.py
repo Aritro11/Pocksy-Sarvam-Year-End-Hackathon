@@ -13,8 +13,14 @@ from app.domain import format_inr
 
 SPENDING_ACCOUNT_TYPES = {"spending", "cash_pocket", "upi_lite_pocket"}
 CASHFLOW_SHAPES = {"fixed_periodic", "irregular", "mixed"}
-SAVING_STYLES = {"spend_cap", "save_first"}
+SAVING_STYLES = {"spend_cap", "save_first", "balance_floor"}
+BUDGET_PERIODS = {"daily", "weekly", "monthly"}
 INFLOW_CADENCES = {"weekly": 7, "biweekly": 14, "monthly": 30}
+
+
+def normalize_budget_period(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    return val if val in BUDGET_PERIODS else "daily"
 
 
 def normalize_cashflow_shape(raw: str | None) -> str:
@@ -307,14 +313,68 @@ def compute_spendable_pool_paise(
     set_aside_paise: int,
     unbilled_credit_card_paise: int = 0,
     committed_bills_paise: int = 0,
+    balance_floor_paise: int = 0,
 ) -> int:
-    """Pool all spending accounts, exclude user-chosen 'Set aside', upcoming unpaid bills, and unbilled card claims."""
+    """Pool all spending accounts, exclude user-chosen 'Set aside', upcoming unpaid bills, card dues, and optional balance floor."""
     return (
         spending_accounts_balance_paise
         - set_aside_paise
         - unbilled_credit_card_paise
         - committed_bills_paise
+        - max(0, int(balance_floor_paise or 0))
     )
+
+
+def compute_period_budget_view(
+    *,
+    budget_period: str,
+    opening_daily_paise: int,
+    spent_today_paise: int,
+    spent_week_paise: int,
+    spent_month_paise: int,
+    pool_end_paise: int,
+    days_remaining: int,
+) -> dict[str, object]:
+    """Compute the primary safe-limit view for daily / weekly / monthly display using exact paise math."""
+    period = normalize_budget_period(budget_period)
+    pool_start = pool_end_paise + spent_today_paise
+    if period == "weekly":
+        span = min(7, max(1, days_remaining))
+        pool_period_start = max(0, pool_end_paise + spent_week_paise)
+        opening = min(pool_period_start, opening_daily_paise * span) if days_remaining >= 7 else pool_period_start
+        spent = spent_week_paise
+        label = "Safe this week"
+        over_label = "Over this week"
+        unit_label = "this week"
+        period_lbl = "Weekly limit"
+    elif period == "monthly":
+        span = min(30, max(1, days_remaining))
+        pool_period_start = max(0, pool_end_paise + spent_month_paise)
+        opening = min(pool_period_start, opening_daily_paise * span) if days_remaining >= 30 else pool_period_start
+        spent = spent_month_paise
+        label = "Safe this month"
+        over_label = "Over this month"
+        unit_label = "this month"
+        period_lbl = "Monthly limit"
+    else:
+        opening = max(0, opening_daily_paise)
+        spent = spent_today_paise
+        label = "Safe today"
+        over_label = "Over today"
+        unit_label = "today"
+        period_lbl = "Daily limit"
+    remaining = opening - spent
+    return {
+        "period": period,
+        "opening_paise": opening,
+        "spent_paise": spent,
+        "remaining_paise": remaining,
+        "is_over": remaining < 0,
+        "kicker": over_label if remaining < 0 else label,
+        "unit_label": unit_label,
+        "period_label": period_lbl,
+        "pool_start_paise": max(0, pool_start),
+    }
 
 
 def compute_opening_allowed_paise(pool_paise: int, days_remaining: int) -> int:

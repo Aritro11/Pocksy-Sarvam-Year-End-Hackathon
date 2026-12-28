@@ -19,7 +19,12 @@ from app.db import (
     today_iso,
 )
 from app.domain import format_inr, parse_inr_to_paise
-from app.domain.daily_budget import cadence_to_days, normalize_cashflow_shape, normalize_saving_style
+from app.domain.daily_budget import (
+    cadence_to_days,
+    normalize_budget_period,
+    normalize_cashflow_shape,
+    normalize_saving_style,
+)
 from app.i18n import get_ui_strings
 from app.routes.common import (
     SESSION_COOKIE_NAME,
@@ -48,6 +53,12 @@ _CASHFLOW_SHAPES = (
 _SAVING_STYLES = (
     ("save_first", "Save first"),
     ("spend_cap", "Spending limit (incl. bills)"),
+    ("balance_floor", "Balance floor (keep min ₹)"),
+)
+_BUDGET_PERIODS = (
+    ("daily", "Daily"),
+    ("weekly", "Weekly"),
+    ("monthly", "Monthly"),
 )
 _CADENCES = (
     ("monthly", "Monthly (30d)"),
@@ -94,6 +105,8 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         str(profile["cashflow_shape"] if "cashflow_shape" in profile.keys() and profile["cashflow_shape"] else profile["income_pattern"])
     )
     cur_style = normalize_saving_style(str(profile["saving_style"] if "saving_style" in profile.keys() else "save_first"))
+    cur_period = normalize_budget_period(str(profile["budget_period"] if "budget_period" in profile.keys() else "daily"))
+    cur_bal_floor = int(profile["balance_floor_paise"] if "balance_floor_paise" in profile.keys() else 0)
     cur_cadence = str(profile["inflow_cadence"] if "inflow_cadence" in profile.keys() else "monthly")
     cur_runway = int(profile["target_runway_days"] if "target_runway_days" in profile.keys() and profile["target_runway_days"] else 45)
     cur_floor = int(profile["floor_amount_paise"] if "floor_amount_paise" in profile.keys() else 0)
@@ -109,6 +122,10 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
     style_opts = "".join(
         f'<option value="{val}"{" selected" if val == cur_style else ""}>{e(lbl)}</option>'
         for val, lbl in _SAVING_STYLES
+    )
+    period_opts = "".join(
+        f'<option value="{val}"{" selected" if val == cur_period else ""}>{e(lbl)}</option>'
+        for val, lbl in _BUDGET_PERIODS
     )
     cadence_opts = "".join(
         f'<option value="{val}"{" selected" if val == cur_cadence else ""}>{e(lbl)}</option>'
@@ -149,6 +166,7 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
       const mixedGrp = document.getElementById('setMixedFields');
       const capGrp = document.getElementById('setCapFields');
       const sfGrp = document.getElementById('setSfFields');
+      const bfGrp = document.getElementById('setBfFields');
       function sync() {
         const sh = shape ? shape.value : 'fixed_periodic';
         const st = style ? style.value : 'save_first';
@@ -156,7 +174,8 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         if (irregGrp) irregGrp.hidden = (sh !== 'irregular');
         if (mixedGrp) mixedGrp.hidden = (sh !== 'mixed');
         if (capGrp) capGrp.hidden = (st !== 'spend_cap');
-        if (sfGrp) sfGrp.hidden = (st === 'spend_cap');
+        if (sfGrp) sfGrp.hidden = (st !== 'save_first');
+        if (bfGrp) bfGrp.hidden = (st !== 'balance_floor');
       }
       if (shape) shape.addEventListener('change', sync);
       if (style) style.addEventListener('change', sync);
@@ -185,6 +204,16 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
       <div class="field">
         <label for="s_style">Saving method</label>
         <select id="s_style" name="saving_style">{style_opts}</select>
+      </div>
+      <div class="field">
+        <label for="s_period">Show safe limit as</label>
+        <select id="s_period" name="budget_period">{period_opts}</select>
+      </div>
+      <div id="setBfFields" hidden>
+        <div class="field">
+          <label for="s_bal_floor">Balance floor (₹)</label>
+          <input id="s_bal_floor" name="balance_floor" type="text" inputmode="decimal" value="{e(paise_to_input(cur_bal_floor) if cur_bal_floor else '')}" placeholder="5000">
+        </div>
       </div>
       <div class="field">
         <label for="s_problem">Main focus</label>
@@ -315,6 +344,8 @@ async def update_profile(
     cycle_cap_buffer_pct: int = Form(default=10),
     save_first_target: str = Form(default="0"),
     save_first_pct: int = Form(default=0),
+    balance_floor: str = Form(default="0"),
+    budget_period: str = Form(default="daily"),
 ) -> RedirectResponse:
     shape = normalize_cashflow_shape(cashflow_shape or income_pattern or "fixed_periodic")
     norm_pattern = income_pattern if income_pattern in {k for k, _ in _INCOME_PATTERNS} else (
@@ -334,6 +365,8 @@ async def update_profile(
     buf_pct = max(0, min(50, int(cycle_cap_buffer_pct or 10)))
     sf_target = parse_inr_to_paise(save_first_target) or 0
     sf_pct = max(0, min(90, int(save_first_pct or 0)))
+    bal_floor_paise = parse_inr_to_paise(balance_floor) or 0
+    norm_period = normalize_budget_period(budget_period)
     clean_res = resolution_text.strip()[:200]
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
@@ -357,7 +390,9 @@ async def update_profile(
                 cycle_cap_paise = ?,
                 cycle_cap_buffer_pct = ?,
                 save_first_target_paise = ?,
-                save_first_pct = ?
+                save_first_pct = ?,
+                balance_floor_paise = ?,
+                budget_period = ?
             WHERE id = ?
             """,
             (
@@ -377,6 +412,8 @@ async def update_profile(
                 buf_pct,
                 sf_target,
                 sf_pct,
+                bal_floor_paise,
+                norm_period,
                 profile["id"],
             ),
         )

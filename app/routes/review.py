@@ -46,6 +46,10 @@ router = APIRouter()
 
 @router.get("/review", response_class=HTMLResponse)
 async def review_page(request: Request, msg: str = "", tab: str = "balances") -> HTMLResponse:
+    if tab == "bills":
+        return RedirectResponse(url="/plan?tab=goals", status_code=303)
+    if tab == "promise":
+        return RedirectResponse(url="/plan?tab=promises", status_code=303)
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         if profile is None:
@@ -102,10 +106,13 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         ]
         facts = load_tx_facts(conn, str(profile["id"]))
 
-    valid_tabs = {"balances", "bills", "insights", "promise", "worth"}
+    valid_tabs = {"balances", "insights", "worth"}
     active = tab if tab in valid_tabs else "balances"
-    unrated = [t for t in expenses if t["worth_it"] is None]
-    rated = [t for t in expenses if t["worth_it"] is not None]
+    unrated = [
+        t for t in expenses
+        if (t["worth_it_rating"] if "worth_it_rating" in t.keys() else None) is None and t["worth_it"] is None
+    ]
+    rated = [t for t in expenses if t not in unrated]
 
     accounts_map = {str(a["id"]): str(a["display_name"]) for a in accounts_all}
     notice = f'<div class="toast"><span>{e(msg)}</span></div>' if msg else ""
@@ -450,31 +457,57 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     check_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
     cross_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
 
+    star_svg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/></svg>'
+
     def _worth_row(t: Any) -> str:
-        w = t["worth_it"]
-        yes_cls = "rate-btn yes-on" if w == "yes" else "rate-btn"
-        no_cls = "rate-btn no-on" if w == "no" else "rate-btn"
+        raw_r = t["worth_it_rating"] if "worth_it_rating" in t.keys() else None
+        if raw_r is None:
+            rating = 5 if t["worth_it"] == "yes" else (1 if t["worth_it"] == "no" else 0)
+        else:
+            rating = int(raw_r)
+        note_val = str(t["worth_it_note"] or "") if "worth_it_note" in t.keys() else ""
         acct_name = accounts_map.get(str(t["account_id"] or ""), "")
         avatar = upi_row_avatar(str(t["payee"]), str(t["category"]), kind=str(t["kind"]), direction=str(t["direction"]), account_label=acct_name)
+        stars_html = "".join(
+            f'<form class="inline" action="/transactions/{e(t["id"])}/worth" method="post">'
+            f'<input type="hidden" name="rating" value="{n}">'
+            f'<button type="submit" class="star-btn{" on" if n <= rating else ""}" aria-label="Rate {n} out of 5">{star_svg}</button>'
+            f'</form>'
+            for n in range(1, 6)
+        )
+        note_html = ""
+        if rating > 0:
+            chips = (
+                ("Impulse", "Late night", "Not needed", "Quality issue")
+                if rating <= 3
+                else ("Needed it", "Good value", "Planned buy")
+            )
+            chip_btns = "".join(
+                f'<button type="button" class="btn-chip worth-chip" data-tx="{e(t["id"])}" data-chip="{e(ch)}">{e(ch)}</button>'
+                for ch in chips
+            )
+            note_html = (
+                f'<form class="worth-note-form" action="/transactions/{e(t["id"])}/worth-note" method="post">'
+                f'<div class="chip-row" style="margin-bottom:6px;">{chip_btns}</div>'
+                f'<div style="display:flex;gap:6px;">'
+                f'<input id="wn-{e(t["id"])}" name="note" type="text" maxlength="120" value="{e(note_val)}" placeholder="Why? (optional)" style="height:32px;font-size:12.5px;">'
+                f'<button type="submit" class="btn-chip" style="height:32px;flex-shrink:0;">Save</button>'
+                f'</div>'
+                f'</form>'
+            )
         return f"""
-        <div class="ledger-row">
-          <a href="/transactions/{e(t['id'])}/edit" class="ledger-left ledger-edit-link" aria-label="Edit {e(t['payee'])}">
-            {avatar}
-            <div class="ledger-mid">
-              <div class="ledger-title">{e(t['payee'])}</div>
-              <div class="ledger-meta">{e(format_inr(int(t['amount_paise'])))}, {e(friendly_date(str(t['date_iso'])))}</div>
-            </div>
-          </a>
-          <div style="display:flex;gap:6px;flex-shrink:0;">
-            <form class="inline" action="/transactions/{e(t['id'])}/worth" method="post">
-              <input type="hidden" name="worth_it" value="yes">
-              <button type="submit" class="{yes_cls}" aria-label="Worth it">{check_svg}</button>
-            </form>
-            <form class="inline" action="/transactions/{e(t['id'])}/worth" method="post">
-              <input type="hidden" name="worth_it" value="no">
-              <button type="submit" class="{no_cls}" aria-label="Not worth it">{cross_svg}</button>
-            </form>
+        <div class="worth-item">
+          <div class="ledger-row" style="border-bottom:none;padding-bottom:{'4px' if rating > 0 else '12px'};">
+            <a href="/transactions/{e(t['id'])}/edit" class="ledger-left ledger-edit-link" aria-label="Edit {e(t['payee'])}">
+              {avatar}
+              <div class="ledger-mid">
+                <div class="ledger-title">{e(t['payee'])}</div>
+                <div class="ledger-meta">{e(format_inr(int(t['amount_paise'])))}, {e(friendly_date(str(t['date_iso'])))}</div>
+              </div>
+            </a>
+            <div class="star-row" role="group" aria-label="Satisfaction rating">{stars_html}</div>
           </div>
+          {note_html}
         </div>"""
 
     worth_parts: list[str] = [leak_lines_html]
@@ -680,6 +713,12 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         if (sumEl) sumEl.textContent = sign + '₹' + r.toLocaleString('en-IN') + (rem ? '.' + String(rem).padStart(2, '0') : '');
       }}
       inputs.forEach(i => i.addEventListener('input', updateSum));
+      document.querySelectorAll('.worth-chip').forEach(btn => {{
+        btn.addEventListener('click', () => {{
+          const inp = document.getElementById('wn-' + btn.dataset.tx);
+          if (inp) {{ inp.value = btn.dataset.chip || ''; inp.form?.submit(); }}
+        }});
+      }});
     }})();
     </script>"""
 
@@ -693,9 +732,7 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     <div class="tabs-shell">
       <div class="underline-tabs" role="tablist">
         {_utab("balances", ui["tab_balances"], open_review_count)}
-        {_utab("bills", ui["tab_bills"])}
         {_utab("insights", ui["tab_insights"])}
-        {_utab("promise", ui["tab_promise"])}
         {_utab("worth", ui["tab_worth"], len(unrated))}
       </div>
     </div>
@@ -724,62 +761,6 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
       </div>
     </div>
 
-    <div id="pane-bills" class="{_pane('bills')}">
-      {goal_saved_html}
-      {goals_manager_html}
-
-      <div class="section-head"><h2 class="section-title">{e(ui['bills_reserved'])}</h2><span class="micro">{e(format_inr(snap['committed_bills_paise']))} unpaid</span></div>
-      <div class="flat-list">{bills_html}</div>
-      <form action="/review/bills" method="post" class="clean-subform" style="margin-top:12px;">
-        <div class="field-label" style="margin-bottom:8px;">Add bill</div>
-        <div class="grid-2">
-          <div>
-            <label for="b_name">Name</label>
-            <input id="b_name" name="name" type="text" placeholder="Rent, Wi-Fi, or mess" autocomplete="off" required>
-          </div>
-          <div>
-            <label for="b_amt">Amount (₹)</label>
-            <input id="b_amt" name="amount" type="text" inputmode="decimal" placeholder="500" autocomplete="off" required>
-          </div>
-        </div>
-        <div class="field">
-          <label for="b_due">Due date</label>
-          <input id="b_due" name="due_date_iso" type="date" value="{e(default_bill_due)}" required>
-        </div>
-        <button type="submit" class="btn-primary" style="margin-top:12px;">Add bill</button>
-      </form>
-
-      <details class="opt-extras" style="margin-top:14px;">
-        <summary><span>Overall savings target · {e(mode_info['label'])}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
-        <div class="micro" style="margin-top:8px;">{e(goal_summary)} — {e(mode_info['note'])}</div>
-        <div class="clean-subform" style="margin-top:8px;">
-          {goal_bar_html}
-          <form action="/review/goal" method="post" style="margin-top:{'12px' if goal_bar_html else '0'};">
-            <div class="grid-2">
-              <div>
-                <label for="goal_label">Target name</label>
-                <input id="goal_label" name="set_aside_label" type="text" value="{e(target_label)}" placeholder="2-month cushion">
-              </div>
-              <div>
-                <label for="goal_target">Target (₹)</label>
-                <input id="goal_target" name="set_aside_target" type="text" inputmode="decimal" value="{e(paise_to_input(target_paise) if target_paise else '')}" placeholder="20000">
-              </div>
-            </div>
-            <div class="field">
-              <label for="goal_date">Target date</label>
-              <input id="goal_date" name="set_aside_target_date" type="date" value="{e(target_date_str)}">
-            </div>
-            <button type="submit" class="btn-secondary" style="margin-top:12px;">Save target</button>
-          </form>
-        </div>
-      </details>
-
-      <details class="opt-extras" style="margin-top:10px;">
-        <summary><span>Past leftover sweeps ({len(sweeps)})</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
-        <div class="flat-list" style="margin-top:8px;">{sweeps_html}</div>
-      </details>
-    </div>
-
     <div id="pane-insights" class="{_pane('insights')}">
       <div class="section-head" style="margin-top:0;"><h2 class="section-title">{e(ui['pacing_title'])}</h2><span class="pill ok">{e(pacing['status'])}</span></div>
       <div class="pacing-card">
@@ -797,11 +778,6 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
 
       <div class="section-head"><h2 class="section-title">{e(ui['recurring_title'])}</h2></div>
       <div class="flat-list">{rec_html}</div>
-    </div>
-
-    <div id="pane-promise" class="{_pane('promise')}">
-      {promise_block}
-      {past_html}
     </div>
 
     <div id="pane-worth" class="{_pane('worth')}">
@@ -889,7 +865,7 @@ async def save_review_balances(request: Request) -> RedirectResponse:
 async def add_bill(request: Request, name: str = Form(...), amount: str = Form(...), due_date_iso: str = Form(...)) -> RedirectResponse:
     amt_paise = parse_inr_to_paise(amount)
     if not amt_paise or amt_paise <= 0:
-        return RedirectResponse(url="/review?tab=bills&msg=Invalid+bill+amount", status_code=303)
+        return RedirectResponse(url="/plan?tab=recurring&msg=Invalid+amount", status_code=303)
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
@@ -903,7 +879,7 @@ async def add_bill(request: Request, name: str = Form(...), amount: str = Form(.
         )
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills&msg=Bill+added", status_code=303)
+    return RedirectResponse(url="/plan?tab=recurring&msg=Recurring+added", status_code=303)
 
 
 @router.post("/review/bills/{bill_id}/pay")
@@ -959,7 +935,7 @@ async def toggle_bill(request: Request, bill_id: str) -> RedirectResponse:
             raise HTTPException(status_code=404, detail="Bill not found")
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills", status_code=303)
+    return RedirectResponse(url="/plan?tab=recurring", status_code=303)
 
 
 @router.post("/review/bills/{bill_id}/delete")
@@ -973,7 +949,7 @@ async def delete_bill(request: Request, bill_id: str) -> RedirectResponse:
             raise HTTPException(status_code=404, detail="Bill not found")
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills&msg=Bill+removed", status_code=303)
+    return RedirectResponse(url="/plan?tab=recurring&msg=Removed", status_code=303)
 
 
 @router.post("/review/goal")
@@ -999,7 +975,7 @@ async def save_goal(
             (set_aside_label.strip()[:60], target_paise, date_val, profile["id"]),
         )
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills&msg=Goal+updated", status_code=303)
+    return RedirectResponse(url="/plan?tab=goals&msg=Goal+updated", status_code=303)
 
 
 @router.post("/review/budget-style")
@@ -1048,7 +1024,7 @@ async def add_goal_route(
 ) -> RedirectResponse:
     t_paise = parse_inr_to_paise(target)
     if not t_paise or t_paise <= 0:
-        return RedirectResponse(url="/review?tab=bills&msg=Enter+a+valid+goal+amount", status_code=303)
+        return RedirectResponse(url="/plan?tab=goals&msg=Enter+a+valid+goal+amount", status_code=303)
     k_val = kind if kind in {"save_goal", "planned_buy"} else "save_goal"
     p_val = priority if priority in {"must", "want", "someday"} else "want"
     dt_val = target_date_iso.strip() or None
@@ -1069,7 +1045,7 @@ async def add_goal_route(
             ("g-" + uuid.uuid4().hex[:8], profile["id"], name.strip()[:80], k_val, p_val, t_paise, dt_val, _now_iso()),
         )
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills&msg=Goal+added", status_code=303)
+    return RedirectResponse(url="/plan?tab=goals&msg=Goal+added", status_code=303)
 
 
 @router.post("/review/goals/{goal_id}/fund")
@@ -1097,7 +1073,7 @@ async def fund_goal_route(request: Request, goal_id: str, amount_paise: int = Fo
             (new_saved, new_status, goal_id, profile["id"]),
         )
         conn.commit()
-    return RedirectResponse(url=f"/review?tab=bills&msg=Allocated+{format_inr(add)}", status_code=303)
+    return RedirectResponse(url=f"/plan?tab=goals&msg=Allocated+{format_inr(add)}", status_code=303)
 
 
 @router.post("/review/goals/{goal_id}/buy")
@@ -1133,7 +1109,7 @@ async def mark_goal_bought_route(request: Request, goal_id: str) -> RedirectResp
         )
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills&msg=Marked+bought+and+logged", status_code=303)
+    return RedirectResponse(url="/plan?tab=goals&msg=Marked+bought+and+logged", status_code=303)
 
 
 @router.post("/review/goals/{goal_id}/status")
@@ -1156,7 +1132,7 @@ async def update_goal_status_route(request: Request, goal_id: str, action: str =
         else:
             raise HTTPException(status_code=400, detail="Invalid goal action")
         conn.commit()
-    return RedirectResponse(url="/review?tab=bills&msg=Goal+updated", status_code=303)
+    return RedirectResponse(url="/plan?tab=goals&msg=Goal+updated", status_code=303)
 
 
 @router.post("/review/set-aside/unlock")
@@ -1179,20 +1155,47 @@ async def unlock_set_aside_route(request: Request, amount: str = Form(...)) -> R
         )
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
-    return RedirectResponse(url=f"/review?tab=bills&msg=Unlocked+{format_inr(take)}", status_code=303)
+    return RedirectResponse(url=f"/plan?tab=goals&msg=Unlocked+{format_inr(take)}", status_code=303)
 
 
 @router.post("/transactions/{tx_id}/worth")
-async def tag_worth_it(request: Request, tx_id: str, worth_it: str = Form(...)) -> RedirectResponse:
-    if worth_it not in {"yes", "no"}:
+async def tag_worth_it(
+    request: Request,
+    tx_id: str,
+    worth_it: str = Form(default=""),
+    rating: int = Form(default=0),
+) -> RedirectResponse:
+    safe_rating = int(rating or 0)
+    if 1 <= safe_rating <= 5:
+        legacy_val = "no" if safe_rating <= 2 else ("yes" if safe_rating >= 4 else "meh")
+    elif worth_it in {"yes", "no"}:
+        legacy_val = worth_it
+        safe_rating = 5 if worth_it == "yes" else 1
+    else:
         raise HTTPException(status_code=400, detail="Invalid value")
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         cur = conn.execute(
-            "UPDATE transactions SET worth_it = ? WHERE id = ? AND profile_id = ?",
-            (worth_it, tx_id, profile["id"]),
+            "UPDATE transactions SET worth_it = ?, worth_it_rating = ? WHERE id = ? AND profile_id = ?",
+            (legacy_val, safe_rating, tx_id, profile["id"]),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        conn.commit()
+    return RedirectResponse(url="/review?tab=worth", status_code=303)
+
+
+@router.post("/transactions/{tx_id}/worth-note")
+async def save_worth_it_note(request: Request, tx_id: str, note: str = Form(default="")) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        cur = conn.execute(
+            "UPDATE transactions SET worth_it_note = ? WHERE id = ? AND profile_id = ?",
+            (note.strip()[:120] or None, tx_id, profile["id"]),
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Transaction not found")
@@ -1242,7 +1245,7 @@ async def create_promise(
             ),
         )
         conn.commit()
-    return RedirectResponse(url="/review?tab=promise&msg=Promise+saved", status_code=303)
+    return RedirectResponse(url="/plan?tab=promises&msg=Promise+saved", status_code=303)
 
 
 @router.post("/promises/{promise_id}/checkin")
@@ -1269,7 +1272,7 @@ async def checkin_promise(request: Request, promise_id: str) -> RedirectResponse
             (json.dumps(items), promise_id, profile["id"]),
         )
         conn.commit()
-    return RedirectResponse(url="/review?tab=promise&msg=Checked+in+for+today", status_code=303)
+    return RedirectResponse(url="/plan?tab=promises&msg=Checked+in+for+today", status_code=303)
 
 
 @router.post("/promises/{promise_id}/taper")
@@ -1304,7 +1307,7 @@ async def taper_promise(request: Request, promise_id: str, action: str = Form(..
                 (cur_max + 1, get_week_start_iso(), promise_id),
             )
         conn.commit()
-    return RedirectResponse(url="/review?tab=promise&msg=Promise+updated", status_code=303)
+    return RedirectResponse(url="/plan?tab=promises&msg=Promise+updated", status_code=303)
 
 
 @router.post("/promises/from-leak")
@@ -1323,7 +1326,7 @@ async def create_promise_from_leak(request: Request, text: str = Form(...)) -> R
             ("p-" + uuid.uuid4().hex[:8], profile["id"], get_week_start_iso(), text.strip()[:160], _now_iso()),
         )
         conn.commit()
-    return RedirectResponse(url="/review?tab=promise&msg=Promise+updated+from+leak+summary", status_code=303)
+    return RedirectResponse(url="/plan?tab=promises&msg=Promise+updated+from+leak+summary", status_code=303)
 
 
 @router.post("/promises/{promise_id}/outcome")
@@ -1341,4 +1344,4 @@ async def update_promise_outcome(request: Request, promise_id: str, outcome: str
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Promise not found")
         conn.commit()
-    return RedirectResponse(url="/review?tab=promise&msg=Promise+updated", status_code=303)
+    return RedirectResponse(url="/plan?tab=promises&msg=Promise+updated", status_code=303)

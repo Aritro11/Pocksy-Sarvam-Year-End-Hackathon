@@ -333,7 +333,7 @@ async def home(
             (profile["id"],),
         ).fetchall()
         recent_txs = conn.execute(
-            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 10",
+            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 5",
             (profile["id"],),
         ).fetchall()
         promise = conn.execute(
@@ -356,16 +356,43 @@ async def home(
         facts = load_tx_facts(conn, str(profile["id"]))
 
     view = snap["view"]
-    val_txt = f"{format_inr(abs(view.remaining_today_paise))} today" if view.is_over else (
-        f"{format_inr(view.remaining_today_paise)} today" if lang == "en-IN" else format_inr(view.remaining_today_paise)
-    )
-    kicker_txt = ui["over_today"] if view.is_over else ui["safe_today"]
-    day_word = "day" if view.days_remaining == 1 else "days"
-    if snap["cashflow_shape"] == "irregular":
-        r_txt = f"Lasts ~{snap['runway_days']}d at this pace." if snap["runway_days"] is not None else f"{view.days_remaining}-day target."
-        sub_txt = f"{r_txt} Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+    pview = snap.get("period_view") or {}
+    active_period = str(pview.get("period") or "daily")
+    if active_period in {"weekly", "monthly"}:
+        p_rem = int(pview.get("remaining_paise", view.remaining_today_paise))
+        p_open = int(pview.get("opening_paise", view.opening_allowed_paise))
+        p_spent = int(pview.get("spent_paise", view.spent_today_paise))
+        p_over = bool(pview.get("is_over", False))
+        p_unit = str(pview.get("unit_label") or active_period)
+        val_txt = f"{format_inr(abs(p_rem))} {p_unit}" if p_over else f"{format_inr(p_rem)} {p_unit}"
+        kicker_txt = str(pview.get("kicker") or ui["safe_today"])
+        hero_open_paise = p_open
+        hero_spent_paise = p_spent
+        hero_rem_paise = p_rem
+        hero_is_over = p_over
+        fixed_lbl_hero = str(pview.get("period_label") or ui["fixed_label"])
+        fixed_val_hero = format_inr(p_open)
+        spent_val_hero = format_inr(p_spent)
+        sub_txt = f"~{format_inr(view.opening_allowed_paise)}/day · {view.days_remaining} {'day' if view.days_remaining == 1 else 'days'} left."
     else:
-        sub_txt = f"{view.days_remaining} {day_word} left. Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+        val_txt = f"{format_inr(abs(view.remaining_today_paise))} today" if view.is_over else (
+            f"{format_inr(view.remaining_today_paise)} today" if lang == "en-IN" else format_inr(view.remaining_today_paise)
+        )
+        kicker_txt = ui["over_today"] if view.is_over else ui["safe_today"]
+        day_word = "day" if view.days_remaining == 1 else "days"
+        if snap["cashflow_shape"] == "irregular":
+            r_txt = f"Lasts ~{snap['runway_days']}d at this pace." if snap["runway_days"] is not None else f"{view.days_remaining}-day target."
+            sub_txt = f"{r_txt} Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+        else:
+            sub_txt = f"{view.days_remaining} {day_word} left. Tomorrow ~{format_inr(view.tomorrow_preview_paise)}."
+        hero_open_paise = view.opening_allowed_paise
+        hero_spent_paise = view.spent_today_paise
+        hero_rem_paise = view.remaining_today_paise
+        hero_is_over = view.is_over
+        fixed_lbl_hero = "Daily pace" if (snap["cashflow_shape"] == "irregular" and lang == "en-IN") else ui["fixed_label"]
+        fixed_val_hero = format_inr(view.opening_allowed_paise)
+        spent_val_hero = format_inr(view.spent_today_paise)
+    day_word = "day" if view.days_remaining == 1 else "days"
     # Plain-English breakdown matching start-of-day math dynamically
     start_bal = snap["spending_balance_paise"] + view.spent_today_paise
     pool_start_val = view.pool_paise + view.spent_today_paise
@@ -554,13 +581,17 @@ async def home(
         )
         freq_chips_html = f'<div style="margin-top:10px;"><div class="mono-label" style="margin-bottom:6px;">Quick add</div><div class="chip-row">{c_btns}</div></div>'
     promise_row = (
-        f'<a href="/review?tab=promise" class="strip-link">'
+        f'<a href="/plan?tab=promises" class="strip-link">'
         f'<span style="width:32px;height:32px;border-radius:50%;background:var(--green-50);border:1px solid var(--green-200);color:var(--green-700);display:grid;place-items:center;flex-shrink:0;">{SPARKLE_SVG}</span>'
         f'<div class="strip-body"><div class="strip-title">{e(promise["text"])}</div>'
         f'<div class="strip-sub">{e(promise_sub)}</div></div>'
-        f'<span class="strip-action">Open</span></a>'
+        f'<span class="strip-action">{e(str(pe["status"]).replace("_", " ").capitalize()) if pe else "Open"}</span></a>'
         if promise
-        else ""
+        else f'<a href="/plan?tab=promises" class="strip-link">'
+        f'<span style="width:32px;height:32px;border-radius:50%;background:var(--indigo-50);color:var(--indigo-700);display:grid;place-items:center;flex-shrink:0;">{SPARKLE_SVG}</span>'
+        f'<div class="strip-body"><div class="strip-title">Set a weekly promise</div>'
+        f'<div class="strip-sub">Track one habit or spending limit</div></div>'
+        f'<span class="strip-action">Set</span></a>'
     )
 
     goal_bar = (
@@ -746,6 +777,20 @@ async def home(
             f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar {cap_cls}" style="width:{min(100, int(snap["cap_used_pct"]))}%"></div></div>'
             f'</div>'
         )
+    elif snap["saving_style"] == "balance_floor" and int(snap.get("balance_floor_paise") or 0) > 0:
+        fl_p = int(snap.get("balance_floor_paise") or 0)
+        bal_now = int(snap["spending_balance_paise"])
+        cushion = bal_now - fl_p
+        fl_cls = "warn" if cushion < 0 else "ok"
+        fl_txt = f"{format_inr(abs(cushion))} below floor" if cushion < 0 else f"{format_inr(cushion)} above floor"
+        cap_strip_html = (
+            f'<div class="group-card pad" style="margin-top:10px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
+            f'<strong style="font-size:13.5px;">Balance floor: {e(format_inr(fl_p))}</strong>'
+            f'<span class="pill {fl_cls}">{e(fl_txt)}</span>'
+            f'</div>'
+            f'</div>'
+        )
     elif snap["save_first_target_paise"] > 0:
         lk_cyc = int(snap["locked_this_cycle_paise"])
         sf_t = int(snap["save_first_target_paise"])
@@ -865,10 +910,13 @@ async def home(
         </div>
       </details>"""
 
-    contextual_prompt_html = sweep_card_html or proactive_html
+    top_proactive = proactive["top"]
+    if top_proactive and int(top_proactive.get("priority") or 99) <= 40:
+        contextual_prompt_html = proactive_html
+    else:
+        contextual_prompt_html = sweep_card_html or proactive_html
     review_banner_html = _render_review_banner(accounts, review_txs)
 
-    fixed_lbl_hero = "Daily pace" if (snap["cashflow_shape"] == "irregular" and lang == "en-IN") else ui["fixed_label"]
     how_btn_html = f'<button type="button" id="calcToggleBtn" class="calc-toggle-link" aria-expanded="false" aria-controls="calcSheet"><span>How this works</span>{chevron_svg}</button>'
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/")}
@@ -877,17 +925,17 @@ async def home(
 
     <section>
       {render_allowance_ruler(
-          opening_paise=view.opening_allowed_paise,
-          spent_paise=view.spent_today_paise,
-          remaining_paise=view.remaining_today_paise,
-          is_over=view.is_over,
+          opening_paise=hero_open_paise,
+          spent_paise=hero_spent_paise,
+          remaining_paise=hero_rem_paise,
+          is_over=hero_is_over,
           kicker=kicker_txt,
           value_text=val_txt,
           sub_text=sub_txt,
           fixed_label=fixed_lbl_hero,
           spent_label=ui['spent_label'],
-          fixed_value=format_inr(view.opening_allowed_paise),
-          spent_value=format_inr(view.spent_today_paise),
+          fixed_value=fixed_val_hero,
+          spent_value=spent_val_hero,
           action_html=audio_btn_html,
           footer_action_html=how_btn_html,
       )}
@@ -900,13 +948,15 @@ async def home(
         <div class="money-k">{e(ui['spending_pool'])}</div>
         <div class="money-v">{e(format_inr(snap['spending_balance_paise']))}</div>
       </a>
-      <a href="/review?tab=bills" class="balance-cell">
+      <a href="/plan?tab=goals" class="balance-cell">
         <div class="money-k">{e(ui['set_aside'])}</div>
         <div class="money-v">{e(format_inr(snap['set_aside_paise']))}</div>
         {goal_progress_html}
       </a>
     </section>
 
+    {cap_strip_html}
+    {promise_row}
     {review_banner_html}
     {contextual_prompt_html}
     {due_waits_html}
@@ -1212,6 +1262,14 @@ async def sweep_yesterday_leftover(request: Request, for_date_iso: str = Form(de
         )
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
+        try:
+            from app.pip_agent import trigger_proactive_sweep_goal_suggestion
+
+            fresh_prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (profile["id"],)).fetchone()
+            if fresh_prof is not None:
+                trigger_proactive_sweep_goal_suggestion(conn, fresh_prof, swept_paise=amt)
+        except Exception:  # noqa: BLE001
+            pass
     return RedirectResponse(
         url=f"/?msg=swept&undo_sweep={sweep_id}&logged_amt={quote(format_inr(amt))}",
         status_code=303,

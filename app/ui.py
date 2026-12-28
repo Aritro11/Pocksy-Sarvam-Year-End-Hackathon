@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.i18n import UI_EN, build_lang_options_html, get_lang_spec
 
-ASSET_VER = "20261228h"
+ASSET_VER = "20261228i"
 
 
 def e(val: object) -> str:
@@ -75,6 +75,7 @@ INDIC_WATERMARK_TEXT = "अ आ ক ম ત த తె ఓ క అ م ਪ ಙ �
 
 NAV_ICONS = {
     "home": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>',
+    "plan": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>',
     "capture": '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
     "buy": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 8h12M6 13h3a4 4 0 0 0 0-8M14 21l-5-8"/></svg>',
     "review": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
@@ -364,7 +365,7 @@ def render_page(
         <nav class="tabbar-wrap" aria-label="Primary navigation">
           <div class="tabbar">
             {_tab("/", strings['nav_home'], "home")}
-            {_tab("/buy", strings['nav_buy'], "buy")}
+            {_tab("/plan", "Plan", "plan")}
             <a class="{add_cls}" href="/capture" aria-label="{e(strings['nav_add'])}">{NAV_ICONS["capture"]}</a>
             {_tab("/review", strings['nav_review'], "review")}
             {_tab("/ask", strings['nav_ask'], "ask")}

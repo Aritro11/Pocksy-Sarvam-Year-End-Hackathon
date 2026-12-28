@@ -18,7 +18,7 @@ from fastapi.responses import Response
 
 from app.db import init_db
 from app.html_translate import detect_html_lang, translate_html_document
-from app.routes import ask, buy, capture, home, onboarding, review, settings
+from app.routes import ask, buy, capture, home, onboarding, plan, review, settings
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT_DIR / ".env.local")
@@ -56,6 +56,7 @@ async def _auto_translate_html_middleware(request: Request, call_next):
 app.include_router(onboarding.router)
 app.include_router(home.router)
 app.include_router(capture.router)
+app.include_router(plan.router)
 app.include_router(buy.router)
 app.include_router(review.router)
 app.include_router(ask.router)

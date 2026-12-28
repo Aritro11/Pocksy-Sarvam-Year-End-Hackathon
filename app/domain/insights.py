@@ -30,6 +30,8 @@ class TxFact:
     tx_time_hhmm: str | None = None
     account_type: str = "spending"
     is_one_off: bool = False
+    worth_it_rating: int | None = None
+    worth_it_note: str | None = None
 
 
 def _normalize_merchant(payee: str) -> str:
@@ -90,9 +92,14 @@ def compute_worth_it_summary(txs: list[TxFact], *, since_iso: str | None = None)
             continue
         if since_iso and t.date_iso < since_iso:
             continue
-        if t.worth_it == "no":
+        rating = t.worth_it_rating
+        if rating is None and t.worth_it == "no":
+            rating = 1
+        elif rating is None and t.worth_it == "yes":
+            rating = 5
+        if (rating is not None and rating <= 2) or t.worth_it == "no":
             not_worth.append(t)
-        elif t.worth_it == "yes":
+        elif (rating is not None and rating >= 4) or t.worth_it == "yes":
             worth_count += 1
 
     not_worth_total = sum(t.amount_paise for t in not_worth)
@@ -430,15 +437,8 @@ def evaluate_structured_promise(
         pct = min(100, used_count * 20)
         status = "on_track"
 
-    # Balanced taper policy: step down when kept; 1 retry week before suggesting Ease when missed.
+    # Promise taper removed for MVP clarity: keep simple On track / Near limit / Crossed feedback.
     taper_mode = "none"
-    if rule_type == "count_cap" and max_count > 0:
-        if status in {"on_track", "near", "met"} and next_target_i is not None and next_target_i < max_count:
-            taper_mode = "step_down"
-        elif status == "crossed" and retry_count == 0:
-            taper_mode = "retry_first"
-        elif status == "crossed" and retry_count >= 1:
-            taper_mode = "allow_ease"
 
     return {
         "rule_type": rule_type,
@@ -563,7 +563,11 @@ def income_pattern_label_and_note(
         "irregular" if income_pattern == "irregular" else ("mixed" if income_pattern == "mixed" else "fixed_periodic")
     )
     style = saving_style or "save_first"
-    style_lbl = "Spending limit" if style == "spend_cap" else "Save first"
+    style_lbl = (
+        "Spending limit"
+        if style == "spend_cap"
+        else ("Balance floor" if style == "balance_floor" else "Save first")
+    )
     buffer_days = (set_aside_paise // opening_allowed_paise) if (opening_allowed_paise and opening_allowed_paise > 0) else 0
 
     if shape == "irregular":
@@ -586,6 +590,11 @@ def income_pattern_label_and_note(
         return {
             "label": "Fixed · Limit",
             "note": f"Tracks total spending (including bills) against your {format_inr(cycle_cap_paise)} limit.",
+        }
+    if style == "balance_floor" and floor_amount_paise > 0:
+        return {
+            "label": "Balance floor",
+            "note": f"Keeps at least {format_inr(floor_amount_paise)} untouched and divides the rest across days.",
         }
     return {
         "label": "Fixed · Save first",

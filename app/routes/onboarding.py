@@ -22,6 +22,7 @@ from app.demo_seed import create_demo_profile
 from app.domain import parse_inr_to_paise
 from app.domain.daily_budget import (
     cadence_to_days,
+    normalize_budget_period,
     normalize_cashflow_shape,
     normalize_saving_style,
 )
@@ -365,17 +366,20 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
         const isIrreg = shape === 'irregular';
         const isMixed = shape === 'mixed';
         const isCap = style === 'spend_cap';
+        const isFloor = style === 'balance_floor';
         const fixedGrp = document.getElementById('onbFixedFields');
         const irregGrp = document.getElementById('onbIrregFields');
         const mixedGrp = document.getElementById('onbMixedFields');
         const capGrp = document.getElementById('onbCapFields');
         const sfGrp = document.getElementById('onbSaveFirstFields');
+        const floorGrp = document.getElementById('onbFloorBalFields');
         const nextInp = document.getElementById('next_inflow_date');
         if (fixedGrp) fixedGrp.hidden = isIrreg;
         if (irregGrp) irregGrp.hidden = !isIrreg;
         if (mixedGrp) mixedGrp.hidden = !isMixed;
         if (capGrp) capGrp.hidden = !isCap;
-        if (sfGrp) sfGrp.hidden = isCap;
+        if (sfGrp) sfGrp.hidden = (isCap || isFloor);
+        if (floorGrp) floorGrp.hidden = !isFloor;
         if (nextInp) nextInp.required = !isIrreg;
         syncAccountsTotalAndPreview();
       }}
@@ -613,6 +617,11 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
                 <span class="opt-copy"><span class="opt-title">{e(ui['onb_style_cap_t'])}</span><span class="opt-desc">{e(ui['onb_style_cap_d'])}</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
+              <label class="opt-card">
+                <input type="radio" name="saving_style" value="balance_floor">
+                <span class="opt-copy"><span class="opt-title">Balance floor</span><span class="opt-desc">Keep at least ₹X untouched; spend the rest.</span></span>
+                <span class="opt-radio" aria-hidden="true"></span>
+              </label>
             </div>
           </div>
           <div class="field" style="margin-top:18px;">
@@ -724,6 +733,20 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
               </div>
             </div>
           </div>
+          <div id="onbFloorBalFields" hidden>
+            <div class="field">
+              <label for="balance_floor">Keep at least (₹)</label>
+              <input id="balance_floor" name="balance_floor" type="text" inputmode="decimal" placeholder="5,000">
+            </div>
+          </div>
+          <div class="field">
+            <label for="budget_period">Show safe limit as</label>
+            <select id="budget_period" name="budget_period">
+              <option value="daily" selected>Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly</option>
+            </select>
+          </div>
 
           <details class="opt-extras">
             <summary><span>{e(ui['onb_optional_goal'])}</span>{chev_svg}</summary>
@@ -795,6 +818,8 @@ async def submit_onboarding(
     cycle_cap_buffer_pct: int = Form(default=10),
     save_first_target: str = Form(default="0"),
     save_first_pct: int = Form(default=0),
+    balance_floor: str = Form(default="0"),
+    budget_period: str = Form(default="daily"),
     set_aside: str = Form(default="0"),
     set_aside_target: str = Form(default="0"),
     set_aside_target_date: str = Form(default=""),
@@ -847,6 +872,8 @@ async def submit_onboarding(
     buf_pct = max(0, min(50, int(cycle_cap_buffer_pct or 10)))
     sf_target_paise = parse_inr_to_paise(save_first_target) or 0
     sf_pct = max(0, min(90, int(save_first_pct or 0)))
+    bal_floor_paise = parse_inr_to_paise(balance_floor) or 0
+    norm_period = normalize_budget_period(budget_period)
 
     safe_inflow_date = next_inflow_date.strip()
     if not safe_inflow_date:
@@ -882,8 +909,9 @@ async def submit_onboarding(
              opening_baseline_balance_paise, last_balance_checked_at, created_at,
              cashflow_shape, saving_style, inflow_cadence, target_runway_days,
              floor_amount_paise, cycle_cap_paise, cycle_cap_buffer_pct,
-             save_first_target_paise, save_first_pct, cycle_start_date)
-            VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             save_first_target_paise, save_first_pct, cycle_start_date,
+             balance_floor_paise, budget_period)
+            VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 profile_id,
@@ -910,6 +938,8 @@ async def submit_onboarding(
                 sf_target_paise,
                 sf_pct,
                 date.today().isoformat(),
+                bal_floor_paise,
+                norm_period,
             ),
         )
         if parsed_accounts:
@@ -929,6 +959,36 @@ async def submit_onboarding(
                 VALUES (?, ?, 'primary', 'Main Account', 'spending', ?, ?, 0)
                 """,
                 (f"{profile_id}-main", profile_id, bal_paise, _now_iso()),
+            )
+        # Auto-activate the user's onboarding resolution as their first monitored promise.
+        from app.db import get_week_start_iso
+
+        res_clean = resolution_text.strip()[:160]
+        if res_clean:
+            rt = "budget_adherence" if main_problem.strip() == "Running short early" else "custom_habit"
+            conn.execute(
+                """
+                INSERT INTO promises(id, profile_id, week_start_iso, text, outcome, created_at,
+                                     rule_type, period, retry_count, check_ins_json)
+                VALUES (?, ?, ?, ?, 'active', ?, ?, 'week', 0, '[]')
+                """,
+                ("p-" + uuid.uuid4().hex[:8], profile_id, get_week_start_iso(), res_clean, _now_iso(), rt),
+            )
+        if target_paise > 0:
+            conn.execute(
+                """
+                INSERT INTO goals(id, profile_id, name, kind, priority, target_paise, saved_paise, target_date_iso, status, created_at)
+                VALUES (?, ?, ?, 'save_goal', 'must', ?, ?, ?, 'active', ?)
+                """,
+                (
+                    "g-" + uuid.uuid4().hex[:8],
+                    profile_id,
+                    "Savings target",
+                    target_paise,
+                    min(aside_paise, target_paise),
+                    target_date_val,
+                    _now_iso(),
+                ),
             )
         bind_session_profile(conn, token, profile_id)
         set_display_lang(conn, norm_lang, session_token=token)

@@ -96,6 +96,8 @@ def evaluate_proactive_cards(
     for b in bills:
         if int(b.get("is_paid") or 0):
             continue
+        if "is_active" in b and not int(b.get("is_active") if b.get("is_active") is not None else 1):
+            continue
         bname = str(b.get("name") or "Bill")
         bill_names_lower.add(bname.lower())
         try:
@@ -179,17 +181,6 @@ def evaluate_proactive_cards(
                 "Open promise",
                 "/review?tab=promise",
                 tone="info",
-            )
-        elif promise_eval.get("taper_mode") == "step_down":
-            _add(
-                62,
-                "promise_taper",
-                pid,
-                "Ready to step down?",
-                f"On track for “{p_txt[:36]}”. Step down to {promise_eval.get('next_period_target')} when ready.",
-                "Review taper",
-                "/review?tab=promise",
-                tone="ok",
             )
         elif promise_eval.get("rule_type") == "custom_habit" and not promise_eval.get("done_today"):
             _add(

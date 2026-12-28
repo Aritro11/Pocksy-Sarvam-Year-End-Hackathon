@@ -809,6 +809,13 @@ async def capture_manual(
             explicit_kind="income" if dir_val == "credit" else "expense",
         )
         conn.commit()
+        if dir_val == "debit":
+            try:
+                from app.pip_agent import trigger_proactive_promise_check
+
+                trigger_proactive_promise_check(conn, profile)
+            except Exception:  # noqa: BLE001
+                pass
     prefix = "+" if dir_val == "credit" else ""
     return RedirectResponse(
         url=f"/?msg=saved&undo_tx={res['tx_id']}&logged_amt={prefix}{format_inr(amt_paise)}",

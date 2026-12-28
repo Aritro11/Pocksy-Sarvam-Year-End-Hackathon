@@ -19,8 +19,10 @@ from app.domain.daily_budget import (
     compute_opening_allowed_paise,
     compute_runway_days,
     compute_spendable_pool_paise,
+    normalize_budget_period,
     normalize_cashflow_shape,
     normalize_saving_style,
+    compute_period_budget_view,
 )
 from app.domain.insights import TxFact
 from app.domain.rules import (
@@ -414,6 +416,47 @@ def init_db(db_path: Path | None = None) -> None:
         _add_column_if_missing(conn, "promises", "retry_count", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "promises", "check_ins_json", "TEXT NOT NULL DEFAULT '[]'")
         _add_column_if_missing(conn, "agent_settings", "proactive_enabled", "INTEGER NOT NULL DEFAULT 1")
+        # MVP enhancements: balance floor saving style, budget period view, 5-star worth-it + notes, pause/resume recurring
+        _add_column_if_missing(conn, "profiles", "balance_floor_paise", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "profiles", "budget_period", "TEXT NOT NULL DEFAULT 'daily'")
+        _add_column_if_missing(conn, "transactions", "worth_it_rating", "INTEGER")
+        _add_column_if_missing(conn, "transactions", "worth_it_note", "TEXT")
+        _add_column_if_missing(conn, "recurring_bills", "is_active", "INTEGER NOT NULL DEFAULT 1")
+        # Backfill numeric star ratings from legacy binary yes/no values
+        conn.execute(
+            """
+            UPDATE transactions
+            SET worth_it_rating = CASE WHEN worth_it = 'yes' THEN 5 WHEN worth_it = 'no' THEN 1 ELSE NULL END
+            WHERE worth_it_rating IS NULL AND worth_it IN ('yes', 'no')
+            """
+        )
+        # Merge any legacy profile-level set_aside_target_paise into goals table cleanly (idempotent)
+        legacy_profiles = conn.execute(
+            "SELECT id, set_aside_target_paise, set_aside_label, set_aside_target_date, set_aside_paise, created_at FROM profiles WHERE set_aside_target_paise > 0"
+        ).fetchall()
+        for lp in legacy_profiles:
+            existing_g = conn.execute(
+                "SELECT id FROM goals WHERE profile_id = ? LIMIT 1",
+                (lp["id"],),
+            ).fetchone()
+            if existing_g is None:
+                g_name = str(lp["set_aside_label"] or "").strip() or "Savings target"
+                g_saved = min(int(lp["set_aside_paise"] or 0), int(lp["set_aside_target_paise"] or 0))
+                conn.execute(
+                    """
+                    INSERT INTO goals(id, profile_id, name, kind, target_paise, saved_paise, target_date_iso, priority, status, created_at)
+                    VALUES (?, ?, ?, 'save_goal', ?, ?, ?, 'must', 'active', ?)
+                    """,
+                    (
+                        f"g-leg-{str(lp['id'])[:8]}",
+                        lp["id"],
+                        g_name[:60],
+                        int(lp["set_aside_target_paise"]),
+                        max(0, g_saved),
+                        lp["set_aside_target_date"] or None,
+                        str(lp["created_at"] or _now_iso()),
+                    ),
+                )
         # Backfill cashflow_shape from legacy income_pattern without altering existing behavior
         conn.execute(
             """
@@ -896,7 +939,7 @@ def get_unpaid_bills_before_inflow(conn: sqlite3.Connection, profile: sqlite3.Ro
     rows = conn.execute(
         """
         SELECT amount_paise FROM recurring_bills
-        WHERE profile_id = ? AND is_paid = 0 AND due_date_iso <= ?
+        WHERE profile_id = ? AND is_paid = 0 AND is_active = 1 AND due_date_iso <= ?
         """,
         (profile["id"], horizon_iso),
     ).fetchall()
@@ -959,6 +1002,8 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
     cycle_days = max(1, int(profile["cycle_days"] or 30))
     cashflow_shape = _profile_cashflow_shape(profile)
     saving_style = normalize_saving_style(str(_profile_col(profile, "saving_style", "save_first") or "save_first"))
+    budget_period = normalize_budget_period(str(_profile_col(profile, "budget_period", "daily") or "daily"))
+    balance_floor_paise = max(0, int(_profile_col(profile, "balance_floor_paise", 0) or 0))
     target_runway_days = max(1, int(_profile_col(profile, "target_runway_days", 45) or 45))
     cycle_cap_paise = max(0, int(_profile_col(profile, "cycle_cap_paise", 0) or 0))
     cycle_cap_buffer_pct = max(0, min(50, int(_profile_col(profile, "cycle_cap_buffer_pct", 10) or 0)))
@@ -994,11 +1039,13 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         ).fetchall()
     )
 
+    effective_floor = balance_floor_paise if saving_style == "balance_floor" else 0
     cash_pool = compute_spendable_pool_paise(
         spending_accounts_balance_paise=spending_balance,
         set_aside_paise=set_aside,
         unbilled_credit_card_paise=unbilled_cc_net,
         committed_bills_paise=committed_bills,
+        balance_floor_paise=effective_floor,
     )
 
     # Cycle total spending (includes paid reserved bills because spend_cap covers total spending).
@@ -1058,6 +1105,38 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         days_remaining=days_remaining,
     )
 
+    week_start_iso = get_week_start_iso(date.fromisoformat(today))
+    month_start_iso = f"{today[:7]}-01"
+    spent_week = sum(
+        int(r["amount_paise"])
+        for r in conn.execute(
+            """
+            SELECT amount_paise FROM transactions
+            WHERE profile_id = ? AND date_iso >= ? AND date_iso <= ? AND kind = 'expense' AND direction = 'debit'
+            """,
+            (profile_id, week_start_iso, today),
+        ).fetchall()
+    )
+    spent_month = sum(
+        int(r["amount_paise"])
+        for r in conn.execute(
+            """
+            SELECT amount_paise FROM transactions
+            WHERE profile_id = ? AND date_iso >= ? AND date_iso <= ? AND kind = 'expense' AND direction = 'debit'
+            """,
+            (profile_id, month_start_iso, today),
+        ).fetchall()
+    )
+    period_view = compute_period_budget_view(
+        budget_period=budget_period,
+        opening_daily_paise=view.opening_allowed_paise,
+        spent_today_paise=spent_today,
+        spent_week_paise=spent_week,
+        spent_month_paise=spent_month,
+        pool_end_paise=view.pool_paise,
+        days_remaining=view.days_remaining,
+    )
+
     # Runway calculation (most useful for irregular, also exposed cleanly to Coach/Ask tools)
     burn_basis = (cycle_cap_paise // max(1, cycle_days)) if cap_active else opening
     runway_days = compute_runway_days(pool_paise=cash_pool, daily_burn_paise=burn_basis)
@@ -1113,6 +1192,12 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         # Phase 1 two-axis fields
         "cashflow_shape": cashflow_shape,
         "saving_style": saving_style,
+        "budget_period": budget_period,
+        "balance_floor_paise": balance_floor_paise,
+        "effective_floor_paise": effective_floor,
+        "period_view": period_view,
+        "spent_week_paise": spent_week,
+        "spent_month_paise": spent_month,
         "inflow_cadence": inflow_cadence,
         "target_runway_days": target_runway_days,
         "floor_amount_paise": floor_amount_paise,
@@ -1192,6 +1277,8 @@ def load_tx_facts(conn: sqlite3.Connection, profile_id: str) -> list[TxFact]:
             payee=str(r["payee"]),
             category=str(r["category"]),
             worth_it=r["worth_it"],
+            worth_it_rating=int(r["worth_it_rating"]) if ("worth_it_rating" in r.keys() and r["worth_it_rating"] is not None) else None,
+            worth_it_note=str(r["worth_it_note"]) if ("worth_it_note" in r.keys() and r["worth_it_note"]) else None,
             tx_time_hhmm=r["tx_time_hhmm"],
             account_type=str(r["acc_type"]),
             is_one_off=bool(int(r["is_one_off"])) if "is_one_off" in r.keys() else False,

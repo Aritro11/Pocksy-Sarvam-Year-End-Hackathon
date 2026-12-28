@@ -353,14 +353,14 @@ def test_phase3b_structured_promises_taper_and_consistency() -> None:
     )
     assert cat_ev["used_paise"] == 85000 and cat_ev["status"] == "near"
 
-    # 2) count_cap taper: kept -> step_down; missed first time -> retry_first; missed after retry -> allow_ease
+    # 2) count_cap evaluates count cleanly (taper removed for MVP clarity)
     cnt_ok = evaluate_structured_promise(
         {"rule_type": "count_cap", "category": "late_night", "max_count": 3, "next_period_target": 2, "period": "week", "week_start_iso": "2026-12-21", "retry_count": 0},
         txs,
         today_date_iso="2026-12-27",
         cycle_start_iso="2026-12-01",
     )
-    assert cnt_ok["used_count"] == 2 and cnt_ok["status"] == "near" and cnt_ok["taper_mode"] == "step_down"
+    assert cnt_ok["used_count"] == 2 and cnt_ok["status"] == "near" and cnt_ok["taper_mode"] == "none"
 
     cnt_miss1 = evaluate_structured_promise(
         {"rule_type": "count_cap", "category": "late_night", "max_count": 1, "next_period_target": 0, "period": "week", "week_start_iso": "2026-12-21", "retry_count": 0},
@@ -368,7 +368,7 @@ def test_phase3b_structured_promises_taper_and_consistency() -> None:
         today_date_iso="2026-12-27",
         cycle_start_iso="2026-12-01",
     )
-    assert cnt_miss1["status"] == "crossed" and cnt_miss1["taper_mode"] == "retry_first"
+    assert cnt_miss1["status"] == "crossed" and cnt_miss1["taper_mode"] == "none"
 
     cnt_miss2 = evaluate_structured_promise(
         {"rule_type": "count_cap", "category": "late_night", "max_count": 1, "next_period_target": 0, "period": "week", "week_start_iso": "2026-12-21", "retry_count": 1},
@@ -376,7 +376,7 @@ def test_phase3b_structured_promises_taper_and_consistency() -> None:
         today_date_iso="2026-12-27",
         cycle_start_iso="2026-12-01",
     )
-    assert cnt_miss2["taper_mode"] == "allow_ease"
+    assert cnt_miss2["taper_mode"] == "none"
 
     # 3) savings_target
     sav_ev = evaluate_structured_promise(
