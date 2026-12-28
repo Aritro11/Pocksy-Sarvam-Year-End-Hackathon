@@ -129,7 +129,7 @@ def topbar(right_html: str = "", *, display_lang: str = "en-IN", next_url: str =
 
 def user_avatar_link(name: str) -> str:
     initial = (name or "U").strip()[:1].upper() or "U"
-    return f'<a href="/settings" class="avatar-btn" aria-label="Profile and data settings">{e(initial)}</a>'
+    return f'<button type="button" class="avatar-btn" data-open-drawer aria-label="Open menu" aria-controls="profileDrawer" aria-expanded="false">{e(initial)}</button>'
 
 
 def friendly_date(iso: str) -> str:

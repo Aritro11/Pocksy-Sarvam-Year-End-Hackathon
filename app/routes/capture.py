@@ -143,8 +143,10 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         for c in ("Food", "Transport", "Bills", "Shopping", "Study", "Health", "Other")
     )
 
-    valid_tabs = {"shot", "voice", "type", "csv", "income"}
-    active = tab if tab in valid_tabs else "voice"
+    if tab == "csv":
+        return RedirectResponse(url="/review?tab=balances", status_code=303)
+    valid_tabs = {"shot", "type", "income"}
+    active = tab if tab in valid_tabs else "type"
 
     jobs_html = "".join(
         f"""<a class="ledger-row" href="/receipts/{e(j['id'])}">
@@ -292,6 +294,14 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
     csv_svg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>'
     default_due = (date.today() + timedelta(days=10)).isoformat()
 
+    demo_receipt_html = (
+        f"""<form action="/capture/sample-receipt" method="post" style="margin-top:10px;">
+        <button type="submit" class="btn-secondary">{e(ui['try_sample_receipt'])}</button>
+      </form>"""
+        if bool(profile["is_demo"])
+        else ""
+    )
+
     body = f"""
     {topbar(key_warn + user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/capture")}
     <div class="page-head" style="margin-bottom:10px;">
@@ -301,20 +311,18 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
 
     <div class="tabs-shell">
       <div class="underline-tabs" role="tablist">
-        {_utab("voice", ui["tab_voice"])}
         {_utab("type", ui["tab_type"])}
         {_utab("shot", ui["tab_receipt"])}
-        {_utab("csv", ui["tab_csv"])}
         {_utab("income", ui["tab_inflow"])}
       </div>
     </div>
 
     <div id="pane-shot" class="{_pane('shot')}">
       <form action="/share-target" method="post" enctype="multipart/form-data">
-        <label class="drop-label" for="receiptFile">
+        <label class="drop-label drop-centered" for="receiptFile">
           <div class="drop-icon">{scan_svg}</div>
-          <span class="drop-title" id="receiptFileName">Choose screenshot or PDF</span>
-          <span class="drop-sub">Upload a UPI screenshot or PDF receipt.</span>
+          <span class="drop-title" id="receiptFileName">Choose a file</span>
+          <span class="drop-sub">UPI screenshot or PDF receipt</span>
         </label>
         <input id="receiptFile" class="file-hidden" type="file" name="media" data-file-label="receiptFileName" accept="image/png,image/jpeg,image/webp,image/*,application/pdf" required>
         <div class="field">
@@ -322,24 +330,8 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         </div>
         <button type="submit" class="btn-primary" style="margin-top:12px;">Scan receipt</button>
       </form>
-      <form action="/capture/sample-receipt" method="post" style="margin-top:10px;">
-        <button type="submit" class="btn-secondary">{e(ui['try_sample_receipt'])}</button>
-      </form>
-      <div class="micro" style="text-align:center;margin-top:8px;">Try a sample receipt with demo data.</div>
+      {demo_receipt_html}
       {f'<div class="section-head"><h2 class="section-title">Recent scans</h2></div><div class="flat-list">{jobs_html}</div>' if jobs_html else ''}
-    </div>
-
-    <div id="pane-voice" class="{_pane('voice')}">
-      <div class="orb-panel">
-        <div class="guide-line" style="text-align:center;margin:0 0 8px;">{e(ui['voice_guide'])}</div>
-        <div id="micStage" class="mic-stage">
-          <span class="pulse-ring r1"></span>
-          <span class="pulse-ring r2"></span>
-          <button type="button" id="voiceBtn" class="mic-btn" aria-label="Record voice note">{mic_svg}</button>
-        </div>
-        <div class="orb-caption">Tap to speak</div>
-        <div id="voiceStatus" class="mic-hint">“Aaj auto ko 60, chai 20 aur lunch 140 diya”</div>
-      </div>
     </div>
 
     <div id="pane-type" class="{_pane('type')}">
@@ -359,7 +351,7 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
       </form>
 
       <details class="opt-extras" style="margin-top:18px;">
-        <summary><span>Enter manually</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        <summary><span>Detailed Entry</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
         <form action="/capture/manual" method="post" class="cap-form" style="margin-top:12px;">
           <div class="grid-2">
             <div>
@@ -397,30 +389,6 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
       </details>
     </div>
 
-    <div id="pane-csv" class="{_pane('csv')}">
-      <div class="guide-line" style="margin-top:2px;">Duplicates merge automatically.</div>
-      <form action="/capture/statement" method="post" enctype="multipart/form-data">
-        <label class="drop-label" for="csvFile">
-          <div class="drop-icon">{csv_svg}</div>
-          <span class="drop-title" id="csvFileName">Bank or card CSV</span>
-          <span class="drop-sub">HDFC, SBI, ICICI, Axis, Kotak, or Slice.</span>
-        </label>
-        <input id="csvFile" class="file-hidden" type="file" name="statement" data-file-label="csvFileName" accept=".csv,text/csv" required>
-        <button type="submit" class="btn-primary" style="margin-top:12px;">Import CSV</button>
-      </form>
-
-      <div class="or-line">Or PDF statement</div>
-      <form action="/capture/pdf-statement" method="post" enctype="multipart/form-data">
-        <label class="drop-label" for="pdfStmtFile" style="padding:20px 16px;">
-          <div class="drop-icon" style="width:42px;height:42px;">{csv_svg}</div>
-          <span class="drop-title" id="pdfStmtFileName">PDF statement</span>
-          <span class="drop-sub">Auto-checks totals.</span>
-        </label>
-        <input id="pdfStmtFile" class="file-hidden" type="file" name="statement_pdf" data-file-label="pdfStmtFileName" accept="application/pdf" required>
-        <button type="submit" class="btn-secondary" style="margin-top:10px;">Import PDF</button>
-      </form>
-    </div>
-
     <div id="pane-income" class="{_pane('income')}">
       <div class="guide-line" style="margin-top:2px;">{e(inflow_hint)}</div>
       <form action="/capture/income" method="post" class="cap-form">
@@ -446,26 +414,27 @@ async def capture_page(request: Request, note: str = "", tab: str = "voice") -> 
         <button type="submit" class="btn-primary" style="margin-top:14px;">Save income</button>
       </form>
 
-      <div class="section-head"><h2 class="section-title">{e(ui['pending_invoices'])}</h2></div>
-      {f'<div class="flat-list">{inv_html}</div>' if inv_html else '<div class="micro" style="margin-bottom:8px;">No pending invoices.</div>'}
-      <form action="/capture/invoice" method="post" class="clean-subform" style="margin-top:12px;">
-        <div class="field-label" style="margin-bottom:8px;">Add invoice</div>
-        <div class="grid-2">
-          <div>
-            <label for="inv_src">Client or source</label>
-            <input id="inv_src" name="client_name" type="text" placeholder="Design gig" required>
+      <details class="opt-extras" style="margin-top:18px;"{" open" if inv_html else ""}>
+        <summary><span>{e(ui['pending_invoices'])} (expected later)</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        {f'<div class="flat-list" style="margin-top:8px;">{inv_html}</div>' if inv_html else ''}
+        <form action="/capture/invoice" method="post" class="clean-subform" style="margin-top:10px;">
+          <div class="grid-2">
+            <div>
+              <label for="inv_src">Client or source</label>
+              <input id="inv_src" name="client_name" type="text" placeholder="Design gig" required>
+            </div>
+            <div>
+              <label for="inv_amt">Amount (₹)</label>
+              <input id="inv_amt" name="amount" type="text" inputmode="decimal" placeholder="5,000" required>
+            </div>
           </div>
-          <div>
-            <label for="inv_amt">Amount (₹)</label>
-            <input id="inv_amt" name="amount" type="text" inputmode="decimal" placeholder="5,000" required>
+          <div class="field">
+            <label for="inv_due">Expected date</label>
+            <input id="inv_due" name="expected_date_iso" type="date" value="{e(default_due)}" required>
           </div>
-        </div>
-        <div class="field">
-          <label for="inv_due">Expected date</label>
-          <input id="inv_due" name="expected_date_iso" type="date" value="{e(default_due)}" required>
-        </div>
-        <button type="submit" class="btn-secondary" style="margin-top:12px;">Add invoice</button>
-      </form>
+          <button type="submit" class="btn-secondary" style="margin-top:12px;">Add invoice</button>
+        </form>
+      </details>
     </div>
     """
     return render_page(
@@ -869,10 +838,19 @@ async def view_stage(request: Request, stage_id: str) -> HTMLResponse:
         rupees = f"{int(item['amount_paise']) / 100:.2f}".rstrip("0").rstrip(".")
         cat_opts = "".join(f'<option value="{c}"{" selected" if item.get("category") == c else ""}>{c}</option>' for c in cats)
         rows_html += f"""
-        <div class="stage-row">
-          <input name="payee_{i}" type="text" value="{e(item['payee'])}" aria-label="Payee">
-          <input name="amount_{i}" type="text" inputmode="decimal" class="mono" value="{e(rupees)}" aria-label="Amount">
-          <select name="cat_{i}" aria-label="Category">{cat_opts}</select>
+        <div class="stage-row stage-row-labeled">
+          <label class="stage-field">
+            <span class="stage-lbl">Item</span>
+            <input name="payee_{i}" type="text" value="{e(item['payee'])}" placeholder="Item" aria-label="Item">
+          </label>
+          <label class="stage-field">
+            <span class="stage-lbl">Amount (₹)</span>
+            <input name="amount_{i}" type="text" inputmode="decimal" class="mono" value="{e(rupees)}" aria-label="Amount">
+          </label>
+          <label class="stage-field">
+            <span class="stage-lbl">Category</span>
+            <select name="cat_{i}" aria-label="Category">{cat_opts}</select>
+          </label>
           <input type="hidden" name="dir_{i}" value="{e(item.get('direction', 'debit'))}">
           <input type="hidden" name="date_{i}" value="{e(item.get('date_iso', today_iso()))}">
         </div>"""
@@ -880,8 +858,7 @@ async def view_stage(request: Request, stage_id: str) -> HTMLResponse:
     body = f"""
     {topbar('', display_lang=lang, next_url=f"/capture/stage/{stage_id}")}
     <h1>Confirm entries</h1>
-    <div class="guide-line">Edit any name, amount, or category before saving. Nothing hits your ledger until you save.</div>
-    <div class="goal-anchor"><span>Heard or typed: <strong>{e(row['transcript'])}</strong></span><span class="pill">{e(row['source'])}</span></div>
+    <div class="goal-anchor"><span><strong>{e(row['transcript'])}</strong></span><span class="pill">{e(row['source'])}</span></div>
     <form action="/capture/stage/{e(stage_id)}/confirm" method="post" class="group-card pad">
       <input type="hidden" name="count" value="{len(items)}">
       {rows_html}
@@ -943,6 +920,10 @@ async def confirm_stage(stage_id: str, request: Request) -> RedirectResponse:
 
 @router.post("/capture/statement")
 async def capture_statement(request: Request, statement: UploadFile = File(...)) -> RedirectResponse:
+    fname = (statement.filename or "").lower()
+    ctype = (statement.content_type or "").lower()
+    if fname.endswith(".pdf") or ctype == "application/pdf":
+        return await capture_pdf_statement(request, statement_pdf=statement)
     raw = await statement.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Statement exceeds 10 MB limit.")

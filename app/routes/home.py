@@ -333,7 +333,7 @@ async def home(
             (profile["id"],),
         ).fetchall()
         recent_txs = conn.execute(
-            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 5",
+            "SELECT * FROM transactions WHERE profile_id = ? ORDER BY date_iso DESC, created_at DESC LIMIT 3",
             (profile["id"],),
         ).fetchall()
         promise = conn.execute(
@@ -580,18 +580,25 @@ async def home(
             for fc in freq_chips
         )
         freq_chips_html = f'<div style="margin-top:10px;"><div class="mono-label" style="margin-bottom:6px;">Quick add</div><div class="chip-row">{c_btns}</div></div>'
+    promise_chev = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    p_status_key = str(pe["status"]) if pe else ""
+    p_dot_cls = "status-dot warn" if p_status_key in {"near", "crossed"} else "status-dot ok"
     promise_row = (
-        f'<a href="/plan?tab=promises" class="strip-link">'
-        f'<span style="width:32px;height:32px;border-radius:50%;background:var(--green-50);border:1px solid var(--green-200);color:var(--green-700);display:grid;place-items:center;flex-shrink:0;">{SPARKLE_SVG}</span>'
-        f'<div class="strip-body"><div class="strip-title">{e(promise["text"])}</div>'
-        f'<div class="strip-sub">{e(promise_sub)}</div></div>'
-        f'<span class="strip-action">{e(str(pe["status"]).replace("_", " ").capitalize()) if pe else "Open"}</span></a>'
+        f'<a href="/plan?tab=promises" class="status-row">'
+        f'<span class="{p_dot_cls}" aria-hidden="true"></span>'
+        f'<div class="status-row-body">'
+        f'<div class="status-row-title">{e(promise["text"])}</div>'
+        f'<div class="status-row-sub">{e(promise_sub)}</div>'
+        f'</div>'
+        f'<span class="status-row-chev">{promise_chev}</span></a>'
         if promise
-        else f'<a href="/plan?tab=promises" class="strip-link">'
-        f'<span style="width:32px;height:32px;border-radius:50%;background:var(--indigo-50);color:var(--indigo-700);display:grid;place-items:center;flex-shrink:0;">{SPARKLE_SVG}</span>'
-        f'<div class="strip-body"><div class="strip-title">Set a weekly promise</div>'
-        f'<div class="strip-sub">Track one habit or spending limit</div></div>'
-        f'<span class="strip-action">Set</span></a>'
+        else f'<a href="/plan?tab=promises" class="status-row">'
+        f'<span class="status-dot muted" aria-hidden="true"></span>'
+        f'<div class="status-row-body">'
+        f'<div class="status-row-title">Set a weekly promise</div>'
+        f'<div class="status-row-sub">Track one habit or spending limit</div>'
+        f'</div>'
+        f'<span class="status-row-chev">{promise_chev}</span></a>'
     )
 
     goal_bar = (
@@ -759,37 +766,47 @@ async def home(
         if cap_zone == "over":
             cap_status = f"{format_inr(abs(int(snap['cap_remaining_paise'])))} over limit"
             cap_cls = "warn"
-            pill_cls = "warn"
+            cap_dot = "status-dot warn"
         elif cap_zone == "buffer":
-            cap_status = f"In buffer ({format_inr(int(snap['cap_buffer_remaining_paise']))} left)"
+            cap_status = f"In buffer · {format_inr(int(snap['cap_buffer_remaining_paise']))} left"
             cap_cls = "warn"
-            pill_cls = "warn"
+            cap_dot = "status-dot warn"
         else:
             cap_status = "On track"
             cap_cls = "pos"
-            pill_cls = "ok"
+            cap_dot = "status-dot ok"
         cap_strip_html = (
-            f'<div class="group-card pad" style="margin-top:10px;">'
-            f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
-            f'<strong style="font-size:13.5px;">Limit: {e(format_inr(int(snap["cap_committed_total_paise"])))} / {e(format_inr(int(snap["cycle_cap_paise"])))}</strong>'
-            f'<span class="pill {pill_cls}">{e(cap_status)}</span>'
+            f'<a href="/plan?tab=goals" class="status-row status-row-meter">'
+            f'<span class="{cap_dot}" aria-hidden="true"></span>'
+            f'<div class="status-row-body">'
+            f'<div class="status-row-top">'
+            f'<span class="status-row-title">Spending limit</span>'
+            f'<span class="status-row-val num">{e(format_inr(int(snap["cap_committed_total_paise"])))} <span class="muted">/ {e(format_inr(int(snap["cycle_cap_paise"])))}</span></span>'
             f'</div>'
-            f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar {cap_cls}" style="width:{min(100, int(snap["cap_used_pct"]))}%"></div></div>'
+            f'<div class="status-meter"><div class="status-meter-fill {cap_cls}" style="width:{max(2, min(100, int(snap["cap_used_pct"])))}%"></div></div>'
+            f'<div class="status-row-sub">{e(cap_status)}</div>'
             f'</div>'
+            f'<span class="status-row-chev">{promise_chev}</span>'
+            f'</a>'
         )
     elif snap["saving_style"] == "balance_floor" and int(snap.get("balance_floor_paise") or 0) > 0:
         fl_p = int(snap.get("balance_floor_paise") or 0)
         bal_now = int(snap["spending_balance_paise"])
         cushion = bal_now - fl_p
-        fl_cls = "warn" if cushion < 0 else "ok"
+        fl_dot = "status-dot warn" if cushion < 0 else "status-dot ok"
         fl_txt = f"{format_inr(abs(cushion))} below floor" if cushion < 0 else f"{format_inr(cushion)} above floor"
         cap_strip_html = (
-            f'<div class="group-card pad" style="margin-top:10px;">'
-            f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
-            f'<strong style="font-size:13.5px;">Balance floor: {e(format_inr(fl_p))}</strong>'
-            f'<span class="pill {fl_cls}">{e(fl_txt)}</span>'
+            f'<a href="/review?tab=balances" class="status-row">'
+            f'<span class="{fl_dot}" aria-hidden="true"></span>'
+            f'<div class="status-row-body">'
+            f'<div class="status-row-top">'
+            f'<span class="status-row-title">Balance floor</span>'
+            f'<span class="status-row-val num">{e(format_inr(fl_p))}</span>'
             f'</div>'
+            f'<div class="status-row-sub">{e(fl_txt)}</div>'
             f'</div>'
+            f'<span class="status-row-chev">{promise_chev}</span>'
+            f'</a>'
         )
     elif snap["save_first_target_paise"] > 0:
         lk_cyc = int(snap["locked_this_cycle_paise"])
@@ -805,13 +822,16 @@ async def home(
             else ""
         )
         cap_strip_html = (
-            f'<div class="group-card pad" style="margin-top:10px;">'
-            f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
-            f'<strong style="font-size:13.5px;">Set aside this cycle: {e(format_inr(lk_cyc))} / {e(format_inr(sf_t))}</strong>'
-            f'<span class="pill {"ok" if lk_cyc >= sf_t else ""}">{sf_pct_done}%</span>'
+            f'<div class="status-row status-row-meter">'
+            f'<span class="status-dot ok" aria-hidden="true"></span>'
+            f'<div class="status-row-body">'
+            f'<div class="status-row-top">'
+            f'<span class="status-row-title">Set aside this cycle</span>'
+            f'<span class="status-row-val num">{e(format_inr(lk_cyc))} <span class="muted">/ {e(format_inr(sf_t))}</span></span>'
             f'</div>'
-            f'<div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar pos" style="width:{sf_pct_done}%"></div></div>'
+            f'<div class="status-meter"><div class="status-meter-fill pos" style="width:{sf_pct_done}%"></div></div>'
             f'{lock_cta}'
+            f'</div>'
             f'</div>'
         )
 
@@ -917,6 +937,33 @@ async def home(
         contextual_prompt_html = sweep_card_html or proactive_html
     review_banner_html = _render_review_banner(accounts, review_txs)
 
+    ico_scan = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>'
+    ico_type = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>'
+    ico_inc = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>'
+    ico_buy_lg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12M6 8h12M6 13h3a4 4 0 0 0 0-8M14 21l-5-8"/></svg>'
+    ico_logs = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>'
+    ico_dues = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg>'
+    ico_acct = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>'
+    ico_ins = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>'
+
+    capture_row_html = f"""
+    <section class="home-cap-grid" aria-label="Quick capture">
+      <a href="/capture?tab=shot" class="home-cap-tile"><span class="home-cap-ico">{ico_scan}</span><span class="home-cap-lbl">Scan</span></a>
+      <a href="/capture?tab=type" class="home-cap-tile"><span class="home-cap-ico">{ico_type}</span><span class="home-cap-lbl">Type</span></a>
+      <a href="/capture?tab=income" class="home-cap-tile"><span class="home-cap-ico">{ico_inc}</span><span class="home-cap-lbl">Income</span></a>
+      <a href="/buy" class="home-cap-tile"><span class="home-cap-ico">{ico_buy_lg}</span><span class="home-cap-lbl">Buy?</span></a>
+    </section>"""
+
+    quick_pills_html = f"""
+    <nav class="home-util-grid" aria-label="Quick links">
+      <a href="/logs" class="home-util-tile"><span class="home-util-ico">{ico_logs}</span><span class="home-util-lbl">Transactions</span></a>
+      <a href="/dues" class="home-util-tile"><span class="home-util-ico">{ico_dues}</span><span class="home-util-lbl">Dues</span></a>
+      <a href="/review?tab=balances" class="home-util-tile"><span class="home-util-ico">{ico_acct}</span><span class="home-util-lbl">Accounts</span></a>
+      <a href="/review?tab=insights" class="home-util-tile"><span class="home-util-ico">{ico_ins}</span><span class="home-util-lbl">Insights</span></a>
+    </nav>"""
+
+    status_sheet_html = f'<section class="home-status-sheet" aria-label="Progress">{cap_strip_html}{promise_row}</section>'
+
     how_btn_html = f'<button type="button" id="calcToggleBtn" class="calc-toggle-link" aria-expanded="false" aria-controls="calcSheet"><span>How this works</span>{chevron_svg}</button>'
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/")}
@@ -943,20 +990,10 @@ async def home(
       {audio_player_html}
     </section>
 
-    <section class="balance-row" aria-label="Balances">
-      <a href="/review?tab=balances" class="balance-cell">
-        <div class="money-k">{e(ui['spending_pool'])}</div>
-        <div class="money-v">{e(format_inr(snap['spending_balance_paise']))}</div>
-      </a>
-      <a href="/plan?tab=goals" class="balance-cell">
-        <div class="money-k">{e(ui['set_aside'])}</div>
-        <div class="money-v">{e(format_inr(snap['set_aside_paise']))}</div>
-        {goal_progress_html}
-      </a>
-    </section>
+    {capture_row_html}
+    {quick_pills_html}
 
-    {cap_strip_html}
-    {promise_row}
+    {status_sheet_html}
     {review_banner_html}
     {contextual_prompt_html}
     {due_waits_html}
@@ -964,7 +1001,7 @@ async def home(
     <section style="margin-top:8px;">
       <div class="section-head">
         <h2 class="section-title">{e(ui['tx_history'])}</h2>
-        <a class="link-subtle" href="/review?tab=insights">{e(ui['tab_insights'])}</a>
+        <a class="link-subtle" href="/logs">See all</a>
       </div>
       {_render_date_grouped_activity(recent_txs, accounts_map)}
     </section>

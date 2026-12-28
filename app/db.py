@@ -380,6 +380,33 @@ def init_db(db_path: Path | None = None) -> None:
             CREATE INDEX IF NOT EXISTS idx_tx_utr ON transactions(profile_id, utr);
             CREATE INDEX IF NOT EXISTS idx_agent_msg_profile ON agent_messages(profile_id, created_at ASC);
             CREATE INDEX IF NOT EXISTS idx_agent_act_profile ON agent_activity_log(profile_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS period_adjustments (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                period_key TEXT NOT NULL,
+                delta_paise INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                linked_period_key TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_padj_profile_period ON period_adjustments(profile_id, period_key);
+
+            CREATE TABLE IF NOT EXISTS dues (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                person_name TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                amount_paise INTEGER NOT NULL,
+                remaining_paise INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_dues_profile_status ON dues(profile_id, status, updated_at DESC);
             """
         )
         # Non-destructive schema upgrades for existing local DBs
@@ -1005,7 +1032,23 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
     budget_period = normalize_budget_period(str(_profile_col(profile, "budget_period", "daily") or "daily"))
     balance_floor_paise = max(0, int(_profile_col(profile, "balance_floor_paise", 0) or 0))
     target_runway_days = max(1, int(_profile_col(profile, "target_runway_days", 45) or 45))
-    cycle_cap_paise = max(0, int(_profile_col(profile, "cycle_cap_paise", 0) or 0))
+    base_cycle_cap_paise = max(0, int(_profile_col(profile, "cycle_cap_paise", 0) or 0))
+    cur_month_key = today[:7]
+    next_y, next_m = int(today[:4]), int(today[5:7]) + 1
+    if next_m > 12:
+        next_y, next_m = next_y + 1, 1
+    next_month_key = f"{next_y:04d}-{next_m:02d}"
+    cap_adj_row = conn.execute(
+        "SELECT COALESCE(SUM(delta_paise), 0) AS s FROM period_adjustments WHERE profile_id = ? AND period_key = ?",
+        (profile_id, cur_month_key),
+    ).fetchone()
+    next_adj_row = conn.execute(
+        "SELECT COALESCE(SUM(delta_paise), 0) AS s FROM period_adjustments WHERE profile_id = ? AND period_key = ?",
+        (profile_id, next_month_key),
+    ).fetchone()
+    cap_adjustment_paise = int(cap_adj_row["s"]) if cap_adj_row else 0
+    next_month_adjustment_paise = int(next_adj_row["s"]) if next_adj_row else 0
+    cycle_cap_paise = max(0, base_cycle_cap_paise + cap_adjustment_paise) if base_cycle_cap_paise > 0 else 0
     cycle_cap_buffer_pct = max(0, min(50, int(_profile_col(profile, "cycle_cap_buffer_pct", 10) or 0)))
     floor_amount_paise = max(0, int(_profile_col(profile, "floor_amount_paise", 0) or 0))
     save_first_target_paise = max(0, int(_profile_col(profile, "save_first_target_paise", 0) or 0))
@@ -1201,7 +1244,12 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         "inflow_cadence": inflow_cadence,
         "target_runway_days": target_runway_days,
         "floor_amount_paise": floor_amount_paise,
+        "base_cycle_cap_paise": base_cycle_cap_paise,
         "cycle_cap_paise": cycle_cap_paise,
+        "cap_adjustment_paise": cap_adjustment_paise,
+        "next_month_adjustment_paise": next_month_adjustment_paise,
+        "cur_month_key": cur_month_key,
+        "next_month_key": next_month_key,
         "cycle_cap_buffer_pct": cycle_cap_buffer_pct,
         "cycle_start_iso": cycle_start_iso,
         "cycle_spent_paise": cycle_spent_paise,

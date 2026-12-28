@@ -738,12 +738,11 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     </div>
 
     <div id="pane-balances" class="{_pane('balances')}">
-      <div class="twilight-card compact" style="display:flex;align-items:center;gap:14px;">
-        {render_mini_ring(accounted['percent'], size=44, on_dark=False)}
+      <div class="rev-check-bar">
+        {render_mini_ring(accounted['percent'], size=40, on_dark=False)}
         <div style="min-width:0;flex:1;">
-          <div class="field-label" style="margin:0;color:var(--indigo-800);">Balance check</div>
-          <div style="font-family:var(--font-display);font-size:20px;font-weight:500;line-height:1.15;color:var(--tx);">{e(acct_title)}</div>
-          <div style="font-size:12px;color:var(--tx-2);margin-top:2px;">{e(acct_sub)}</div>
+          <div class="rev-check-title">{e(acct_title)}</div>
+          <div class="rev-check-sub">{e(acct_sub)}</div>
         </div>
       </div>
       {reviews_section_html}
@@ -756,9 +755,17 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         </div>
         <button type="submit" class="btn-primary" style="margin-top:10px;">Save balances</button>
       </form>
-      <div style="text-align:center;margin-top:14px;">
-        <a class="link-subtle" href="/capture?tab=csv">Import CSV or PDF statement</a>
-      </div>
+      <details class="opt-extras add-toggle" style="margin-top:16px;">
+        <summary><span>Import bank statement (CSV or PDF)</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
+        <form action="/capture/statement" method="post" enctype="multipart/form-data" style="margin-top:10px;">
+          <label class="drop-label drop-centered" for="rvStmtFile" style="padding:20px 14px;">
+            <span class="drop-title" id="rvStmtFileName">Choose CSV or PDF</span>
+            <span class="drop-sub">HDFC, SBI, ICICI, Axis, Kotak, Slice</span>
+          </label>
+          <input id="rvStmtFile" class="file-hidden" type="file" name="statement" data-file-label="rvStmtFileName" accept=".csv,text/csv,.pdf,application/pdf" required>
+          <button type="submit" class="btn-secondary" style="margin-top:10px;">Import statement</button>
+        </form>
+      </details>
     </div>
 
     <div id="pane-insights" class="{_pane('insights')}">

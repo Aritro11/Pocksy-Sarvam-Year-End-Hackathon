@@ -44,15 +44,13 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     home = c.get("/")
     assert home.status_code == 200
     assert "Demo profile" in home.text
-    assert "₹9,260" in home.text
-    assert "₹3,500" in home.text
     assert "₹500 bills" in home.text
     assert "Still safe to spend" in home.text
-    assert "₹260 today" in home.text
+    assert "₹260" in home.text
     assert "Available to spend" in home.text
     assert "₹5,500" in home.text
     assert "Plan" in home.text
-    assert "<span>Daily limit ₹500</span>" in home.text
+    assert "of ₹500" in home.text
     assert "3 items need a quick check" in home.text
     rev_text = c.get("/review?tab=balances").text
     assert "Accounts" in rev_text
@@ -100,7 +98,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     # Mid-day confirmed inflow updates tomorrow preview while keeping today's recalculated fixed target locked
     before_home = c.get("/").text
-    m_fixed_before = re.search(r"<span>Daily limit ₹([\d,]+(?:\.\d+)?)</span>", before_home)
+    m_fixed_before = re.search(r"of ₹([\d,]+(?:\.\d+)?)", before_home)
     assert m_fixed_before is not None
     fixed_after_bill = m_fixed_before.group(1)
     assert float(fixed_after_bill.replace(",", "")) < 500
@@ -110,7 +108,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     inc = c.post("/capture/income", data={"amount": "1000", "set_aside_add": "0", "source_label": "Refund"})
     assert inc.status_code == 303
     after_home = c.get("/").text
-    assert f"<span>Daily limit ₹{fixed_after_bill}</span>" in after_home
+    assert f"of ₹{fixed_after_bill}" in after_home
     m_after = re.search(r"Tomorrow ~₹([\d,]+)", after_home)
     assert m_after is not None
     tmrw_after = int(m_after.group(1).replace(",", ""))
@@ -145,10 +143,10 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     cap = c.get("/capture")
     assert cap.status_code == 200 and "Try demo receipt" in cap.text
-    assert 'id="pane-voice" class="pane active"' in cap.text
-    assert "PDF statement" in cap.text
+    assert 'id="pane-type" class="pane active"' in cap.text
+    assert 'id="voiceSheetLayer"' in cap.text
+    assert "Import bank statement" in c.get("/review?tab=balances").text
     assert "Pending invoices" in cap.text
-    assert "MAX_SECS = 30" in cap.text
     for model_tok in ("Saaras v4", "Sarvam 105B", "Document AI", "Mayura Translate", "Bulbul v4", "Prism"):
         assert model_tok not in cap.text
 
@@ -212,7 +210,7 @@ def test_spending_leaves_balance_and_next_day_drops(tmp_path: Path, monkeypatch)
     )
     # Day 1 opening = ₹10,000 / 10 = ₹1,000
     home0 = c.get("/").text
-    assert "<span>Daily limit ₹1,000</span>" in home0
+    assert "of ₹1,000" in home0
 
     # Log ₹5,000 unassigned expense (today, after onboarding checkpoint)
     profile = _client_profile(c)
@@ -394,23 +392,23 @@ def test_overdue_payday_spreads_over_cycle_days_and_recalculates(tmp_path: Path,
     assert "Log income" in home
     assert "Change date" in home
     # ₹9,000 / 30 days = ₹300 (never dumps all ₹9,000)
-    assert "<span>Daily limit ₹300</span>" in home
+    assert "of ₹300" in home
 
     # Changing inflow date to tomorrow (day before payday) immediately recalculates today's snapshot to divide by 1
     tomorrow = (date.today() + timedelta(days=1)).isoformat()
     c.post("/profile/inflow-date", data={"next_inflow_date": tomorrow})
     home_tomorrow = c.get("/").text
-    assert "<span>Daily limit ₹9,000</span>" in home_tomorrow
+    assert "of ₹9,000" in home_tomorrow
     assert "Has your money arrived?" not in home_tomorrow
 
     # Set back to today (overdue again) and confirm arriving money recalculates today's snapshot immediately
     c.post("/profile/inflow-date", data={"next_inflow_date": date.today().isoformat()})
-    assert "<span>Daily limit ₹300</span>" in c.get("/").text
+    assert "of ₹300" in c.get("/").text
     c.post("/capture/income", data={"amount": "3000", "set_aside_add": "0", "source_label": "Salary"})
     # ₹9,000 + ₹3,000 (added once, NOT twice!) = ₹12,000 / 30 = ₹400
     home_after_inc = c.get("/").text
     assert "₹12,000" in home_after_inc
-    assert "<span>Daily limit ₹400</span>" in home_after_inc
+    assert "of ₹400" in home_after_inc
 
 
 def test_two_visitor_isolation_ownership_demo_reset_and_quota(tmp_path: Path, monkeypatch) -> None:
@@ -835,7 +833,7 @@ def test_review_fixes_items_1_to_10(tmp_path: Path, monkeypatch) -> None:
     rev_bal = c.get("/review?tab=balances").text
     assert 'value="8000"' in rev_bal
     c.post("/review/balances", data={f"bal_{acc_id}": "8000"})
-    assert "₹8,000" in c.get("/").text
+    assert 'value="8000"' in c.get("/review?tab=balances").text
 
     # Item 1 (legacy account_id IS NULL row): shown explicitly in Balances tab
     with db_module.get_conn() as conn:
@@ -1056,7 +1054,7 @@ def test_remaining_items_11_to_14(tmp_path: Path, monkeypatch) -> None:
     rev_bills = c.get("/plan?tab=goals").text
     assert f"Saved in {month_label}" in rev_bills
     assert "₹350" in rev_bills
-    assert "from leftover" in rev_bills
+    assert "leftover" in rev_bills
 
     # Item 12: Buy? drops Spread over 3d / After inflow bars
     buy_txt = c.get("/buy?amount=1500&item=Jacket").text
@@ -1343,8 +1341,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap["goal_pacing"]["required_per_day_paise"] == 10000  # ₹3,000 left over 30d = ₹100/day
 
     home_html = c.get("/").text
-    assert "Limit:" in home_html
-    assert "Need ₹100/day" in home_html
+    assert "Spending limit" in home_html
 
     # Buy? shows goal acceleration line
     buy_html = c.get("/buy?amount=1500").text
@@ -1413,7 +1410,7 @@ def test_phase1_two_axis_budget_engine(tmp_path: Path, monkeypatch) -> None:
     assert snap3["saving_style"] == "spend_cap"
     assert snap3["floor_amount_paise"] == 1000000
     assert snap3["cycle_cap_paise"] == 700000
-    assert "Limit:" in c2.get("/").text
+    assert "Limit:" in c2.get("/").text or "Spending limit" in c2.get("/").text
 
     # D) Review /budget-style route updates saving style cleanly
     c2.post(
@@ -1870,7 +1867,8 @@ def test_mvp_plan_floor_period_stars_and_proactive_pip(tmp_path: Path, monkeypat
 
     home = c.get("/").text
     assert "Safe this week" in home
-    assert "Balance floor: ₹5,000" in home
+    assert "Balance floor" in home
+    assert "₹5,000" in home
     assert "No late-night food orders" in home
 
     # 2) Recurring expense pause/resume (gym skip holds ₹0)
@@ -1947,8 +1945,7 @@ def test_onboarding_multi_account_and_spending_limit(tmp_path: Path, monkeypatch
     )
     assert res.status_code == 303
     home_html = c.get("/").text
-    assert "₹50,000" in home_html
-    assert "Daily pace ₹100" in home_html
+    assert "of ₹100" in home_html
     rev_html = c.get("/review?tab=balances").text
     assert "HDFC" in rev_html and "SBI" in rev_html and "Cash" in rev_html
 
@@ -2318,3 +2315,70 @@ def test_html_auto_translator_preserves_scripts_lang_select_and_amounts(tmp_path
     assert "₹9,260" in out
     assert '<option>English</option>' in out
     assert 'const x = "Quick entry";' in out
+
+
+def test_profile_drawer_logs_dues_and_budget_rebalance(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post(
+        "/onboarding",
+        data={
+            "user_name": "Riya",
+            "cashflow_shape": "fixed_periodic",
+            "saving_style": "spend_cap",
+            "cycle_cap": "5000",
+            "cycle_cap_buffer_pct": "10",
+            "main_problem": "Small daily spends",
+            "resolution_text": "Stay inside ₹5,000 monthly",
+            "starting_balance": "12000",
+            "next_inflow_date": (date.today() + timedelta(days=10)).isoformat(),
+            "display_lang": "en-IN",
+        },
+    )
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    # 1) Profile drawer exists with Logs, Dues, Buy?, Settings, Pip Controls
+    home = c.get("/").text
+    assert 'id="profileDrawer"' in home
+    assert 'href="/logs"' in home
+    assert 'href="/dues"' in home
+    assert 'href="/settings"' in home
+    assert 'href="/ask/settings"' in home
+
+    # 2) Logs page groups by month/day and supports search
+    c.post("/capture/manual", data={"amount": "140", "payee": "Canteen lunch", "direction": "debit", "category": "Food", "date_iso": db_module.today_iso()})
+    c.post("/capture/manual", data={"amount": "60", "payee": "Auto ride", "direction": "debit", "category": "Transport", "date_iso": db_module.today_iso()})
+    logs_all = c.get("/logs").text
+    assert "Canteen lunch" in logs_all and "Auto ride" in logs_all and "Total spent:" in logs_all
+    logs_q = c.get("/logs?q=Canteen").text
+    assert "Canteen lunch" in logs_q and "Auto ride" not in logs_q
+
+    # 3) Dues ledger: add, partial settle, + Add, settle to 0 (separate from expenses)
+    c.post("/dues", data={"person_name": "Rahul", "amount": "500", "direction": "lent", "note": "Dinner"})
+    with db_module.get_conn() as conn:
+        did = str(conn.execute("SELECT id FROM dues WHERE profile_id = ? AND person_name = 'Rahul'", (pid,)).fetchone()["id"])
+    assert "₹500" in c.get("/dues").text
+    c.post(f"/dues/{did}/adjust", data={"amount": "200", "mode": "settle"})
+    with db_module.get_conn() as conn:
+        row = conn.execute("SELECT remaining_paise, status FROM dues WHERE id = ?", (did,)).fetchone()
+        assert int(row["remaining_paise"]) == 30000 and row["status"] == "open"
+    c.post(f"/dues/{did}/adjust", data={"amount": "300", "mode": "settle"})
+    with db_module.get_conn() as conn:
+        row2 = conn.execute("SELECT remaining_paise, status FROM dues WHERE id = ?", (did,)).fetchone()
+        assert int(row2["remaining_paise"]) == 0 and row2["status"] == "settled"
+    # Expenses unchanged by lending
+    with db_module.get_conn() as conn:
+        assert db_module.get_or_lock_today_snapshot(conn, _client_profile(c))["view"].spent_today_paise == 20000
+
+    # 4) Borrow-from-next-month rebalance shifts current month +₹1,500 and next month -₹1,500
+    c.post("/budget/rebalance", data={"amount": "1500", "direction": "borrow", "note": "Festival"})
+    with db_module.get_conn() as conn:
+        snap = db_module.get_or_lock_today_snapshot(conn, _client_profile(c))
+        assert snap["base_cycle_cap_paise"] == 500000
+        assert snap["cap_adjustment_paise"] == 150000
+        assert snap["next_month_adjustment_paise"] == -150000
+        assert snap["cycle_cap_paise"] == 650000
+    assert "This month:" in c.get("/settings").text and "Next month:" in c.get("/settings").text

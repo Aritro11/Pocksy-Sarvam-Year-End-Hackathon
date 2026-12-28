@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.i18n import UI_EN, build_lang_options_html, get_lang_spec
 
-ASSET_VER = "20261228i"
+ASSET_VER = "20261228q"
 
 
 def e(val: object) -> str:
@@ -76,7 +76,7 @@ INDIC_WATERMARK_TEXT = "अ आ ক ম ત த తె ఓ క అ م ਪ ಙ �
 NAV_ICONS = {
     "home": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>',
     "plan": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>',
-    "capture": '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
+    "capture": '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
     "buy": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 8h12M6 13h3a4 4 0 0 0 0-8M14 21l-5-8"/></svg>',
     "review": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
     "ask": '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
@@ -156,34 +156,32 @@ def render_allowance_ruler(
         spent_pct = 100 if spent_paise > 0 else 0
     else:
         spent_pct = min(100, round((spent_paise * 100) / opening_paise))
-    card_cls = "twilight-card is-over" if is_over else "twilight-card"
-    val_cls = "hero-amount is-over" if is_over else "hero-amount"
-    fill_cls = "ruler-fill is-over" if is_over else "ruler-fill"
-    status_cls = "hero-label is-over" if is_over else "hero-label"
+    card_cls = "hero-open is-over" if is_over else "hero-open"
+    val_cls = "hero-open-amount is-over" if is_over else "hero-open-amount"
+    fill_cls = "hero-bar-fill is-over" if is_over else "hero-bar-fill"
+    status_cls = "hero-open-kicker is-over" if is_over else "hero-open-kicker"
     over_mark = '<div class="ruler-over" aria-hidden="true"></div>' if is_over else ""
+    parts = value_text.split(" ", 1)
+    big_num = parts[0]
+    unit_suffix = f'<span class="hero-open-unit">{e(parts[1])}</span>' if len(parts) > 1 else ""
     return f"""
     <div class="{card_cls}">
-      <div class="hero-top">
-        <div style="min-width:0;flex:1;">
-          <div class="{status_cls}"><span>{e(kicker)}</span></div>
-          <div class="{val_cls}">{e(value_text)}</div>
-        </div>
+      <div class="hero-open-top">
+        <div class="{status_cls}">{e(kicker)}</div>
         {action_html}
       </div>
-      <div class="ruler-wrap" role="img" aria-label="Spent {spent_pct} percent of today's budget">
-        <div class="ruler-track">
+      <div class="{val_cls}">{e(big_num)}{unit_suffix}</div>
+      <div class="hero-bar-wrap" role="img" aria-label="Spent {spent_pct} percent of budget">
+        <div class="hero-bar-track">
           <div class="{fill_cls}" style="width:{spent_pct}%"></div>
           {over_mark}
         </div>
-        <div class="hero-meta-inline">
-          <span>{e(fixed_label)} {e(fixed_value)}</span>
-          <span>{e(spent_label)} {e(spent_value)}</span>
-        </div>
       </div>
-      <div class="hero-sub">
-        <span>{e(sub_text)}</span>
-        {footer_action_html}
+      <div class="hero-open-meta">
+        <span>{e(spent_label)} <strong>{e(spent_value)}</strong> of {e(fixed_value)}</span>
+        <span class="hero-open-sub">{e(sub_text)}</span>
       </div>
+      {f'<div class="hero-open-foot">{footer_action_html}</div>' if footer_action_html else ''}
     </div>"""
 
 
@@ -366,11 +364,47 @@ def render_page(
           <div class="tabbar">
             {_tab("/", strings['nav_home'], "home")}
             {_tab("/plan", "Plan", "plan")}
-            <a class="{add_cls}" href="/capture" aria-label="{e(strings['nav_add'])}">{NAV_ICONS["capture"]}</a>
+            <button type="button" class="{add_cls}" id="globalVoiceBtn" data-voice-trigger aria-label="Record voice expense">{NAV_ICONS["capture"]}</button>
             {_tab("/review", strings['nav_review'], "review")}
             {_tab("/ask", strings['nav_ask'], "ask")}
           </div>
-        </nav>"""
+        </nav>
+        <div class="voice-sheet-layer" id="voiceSheetLayer" hidden>
+          <div class="voice-sheet-backdrop" id="voiceSheetBackdrop"></div>
+          <div class="voice-sheet" id="voiceSheet" role="dialog" aria-modal="true" aria-label="Voice capture">
+            <div class="vs-orb-wrap" id="vsOrbWrap">
+              <span class="vs-ring r1" aria-hidden="true"></span>
+              <span class="vs-ring r2" aria-hidden="true"></span>
+              <div class="vs-orb">{NAV_ICONS["capture"]}</div>
+            </div>
+            <div class="vs-wave" id="vsWave" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <div class="vs-title" id="vsTitle">Listening…</div>
+            <div class="vs-sub" id="vsSub">“Chai 20, auto 60” · <span id="vsTimer">0:30</span></div>
+            <div class="vs-actions">
+              <button type="button" class="btn-secondary vs-btn" id="vsCancelBtn">Cancel</button>
+              <button type="button" class="btn-primary vs-btn" id="vsStopBtn">Stop &amp; save</button>
+            </div>
+          </div>
+        </div>
+        <div class="drawer-layer" id="drawerLayer" hidden>
+          <div class="drawer-backdrop" id="drawerBackdrop"></div>
+          <aside class="profile-drawer" id="profileDrawer" aria-label="Account menu" aria-hidden="true">
+            <div class="drawer-head">
+              <span class="drawer-title">Menu</span>
+              <button type="button" class="drawer-close" data-close-drawer aria-label="Close menu">&times;</button>
+            </div>
+            <nav class="drawer-links">
+              <a href="/logs" class="drawer-link"><span>Transactions</span><span class="drawer-sub">Searchable history</span></a>
+              <a href="/dues" class="drawer-link"><span>Dues</span><span class="drawer-sub">Money lent &amp; borrowed</span></a>
+              <a href="/buy" class="drawer-link"><span>Buy? calculator</span><span class="drawer-sub">Check before spending</span></a>
+              <div class="drawer-sep"></div>
+              <a href="/settings" class="drawer-link"><span>Settings</span><span class="drawer-sub">Profile, accounts &amp; limits</span></a>
+              <a href="/ask/settings" class="drawer-link"><span>Pip Controls</span><span class="drawer-sub">Permissions &amp; activity</span></a>
+            </nav>
+          </aside>
+        </div>"""
 
     doc = f"""<!doctype html>
 <html lang="{e(spec.code)}"{dir_attr}>

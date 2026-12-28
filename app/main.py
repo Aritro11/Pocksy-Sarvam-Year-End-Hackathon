@@ -18,7 +18,7 @@ from fastapi.responses import Response
 
 from app.db import init_db
 from app.html_translate import detect_html_lang, translate_html_document
-from app.routes import ask, buy, capture, home, onboarding, plan, review, settings
+from app.routes import ask, buy, capture, dues, home, logs, onboarding, plan, review, settings
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT_DIR / ".env.local")
@@ -57,6 +57,8 @@ app.include_router(onboarding.router)
 app.include_router(home.router)
 app.include_router(capture.router)
 app.include_router(plan.router)
+app.include_router(logs.router)
+app.include_router(dues.router)
 app.include_router(buy.router)
 app.include_router(review.router)
 app.include_router(ask.router)

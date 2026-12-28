@@ -99,6 +99,20 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
             """,
             (profile["id"],),
         ).fetchall()
+        _td = date.today()
+        _cur_mk = f"{_td.year:04d}-{_td.month:02d}"
+        _ny, _nm = (_td.year + 1, 1) if _td.month == 12 else (_td.year, _td.month + 1)
+        _nxt_mk = f"{_ny:04d}-{_nm:02d}"
+        _ca_r = conn.execute(
+            "SELECT COALESCE(SUM(delta_paise), 0) AS s FROM period_adjustments WHERE profile_id = ? AND period_key = ?",
+            (profile["id"], _cur_mk),
+        ).fetchone()
+        _na_r = conn.execute(
+            "SELECT COALESCE(SUM(delta_paise), 0) AS s FROM period_adjustments WHERE profile_id = ? AND period_key = ?",
+            (profile["id"], _nxt_mk),
+        ).fetchone()
+        cur_month_adj = int(_ca_r["s"]) if _ca_r else 0
+        next_month_adj = int(_na_r["s"]) if _na_r else 0
 
     notice = f'<div class="toast"><span>{e(msg)}</span></div>' if msg else ""
     cur_shape = normalize_cashflow_shape(
@@ -276,6 +290,32 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         </div>
       </div>
       <button type="submit" class="btn-primary" style="margin-top:14px;">Save profile</button>
+    </form>
+
+    <div class="section-head"><h2 class="section-title">Month budget rebalance</h2></div>
+    <form action="/budget/rebalance" method="post" class="group-card pad">
+      <div class="micro" style="margin-bottom:10px;">
+        Borrow extra from next month for events/festivals — or trim this month to give next month more. Total stays balanced.
+        {f'<br><strong>This month:</strong> {"+" if cur_month_adj > 0 else "−"}{e(format_inr(abs(cur_month_adj)))} · <strong>Next month:</strong> {"+" if next_month_adj > 0 else "−"}{e(format_inr(abs(next_month_adj)))}' if (cur_month_adj != 0 or next_month_adj != 0) else ''}
+      </div>
+      <div class="grid-2">
+        <div>
+          <label for="rb_amt">Amount (₹)</label>
+          <input id="rb_amt" name="amount" type="text" inputmode="decimal" placeholder="1,500" required>
+        </div>
+        <div>
+          <label for="rb_dir">Action</label>
+          <select id="rb_dir" name="direction">
+            <option value="borrow">Borrow from next month</option>
+            <option value="save">Carry forward to next month</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="rb_note">Reason (optional)</label>
+        <input id="rb_note" name="note" type="text" placeholder="Wedding, Diwali, Travel" maxlength="80">
+      </div>
+      <button type="submit" class="btn-secondary" style="margin-top:12px;">Apply rebalance</button>
     </form>
 
     <div class="section-head"><h2 class="section-title">Accounts</h2><span class="micro">{len(accounts)} total</span></div>
@@ -755,3 +795,46 @@ async def delete_transaction(request: Request, tx_id: str) -> RedirectResponse:
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/?msg=undone", status_code=303)
+
+
+@router.post("/budget/rebalance")
+async def rebalance_month_budget(
+    request: Request,
+    amount: str = Form(...),
+    direction: str = Form(default="borrow"),
+    note: str = Form(default=""),
+) -> RedirectResponse:
+    """Shift ₹X between the current month and next month so multi-month totals stay honest."""
+    amt_paise = parse_inr_to_paise(amount)
+    if not amt_paise or amt_paise <= 0:
+        return RedirectResponse(url="/settings?msg=Enter+a+valid+amount", status_code=303)
+    today = date.today()
+    cur_key = f"{today.year:04d}-{today.month:02d}"
+    next_y, next_m = today.year, today.month + 1
+    if next_m > 12:
+        next_y, next_m = next_y + 1, 1
+    next_key = f"{next_y:04d}-{next_m:02d}"
+    delta = amt_paise if direction == "borrow" else -amt_paise
+    now = _now_iso()
+    clean_note = note.strip()[:80]
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        conn.execute(
+            """
+            INSERT INTO period_adjustments(id, profile_id, period_key, delta_paise, note, linked_period_key, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("pa-" + uuid.uuid4().hex[:8], profile["id"], cur_key, delta, clean_note, next_key, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO period_adjustments(id, profile_id, period_key, delta_paise, note, linked_period_key, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("pa-" + uuid.uuid4().hex[:8], profile["id"], next_key, -delta, clean_note or "Auto-adjusted", cur_key, now),
+        )
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(url="/settings?msg=Month+budget+rebalanced", status_code=303)

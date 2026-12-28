@@ -135,14 +135,22 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
     tot_m = int(monthly_savings["total_saved_month_paise"])
     lk_m = int(monthly_savings["locked_month_paise"])
     sw_m = int(monthly_savings["swept_month_paise"])
+    breakdown_parts = []
+    if lk_m > 0:
+        breakdown_parts.append(f"{format_inr(lk_m)} locked")
+    if sw_m > 0:
+        breakdown_parts.append(f"{format_inr(sw_m)} leftover")
+    if unalloc_aside > 0:
+        breakdown_parts.append(f"{format_inr(unalloc_aside)} free")
+    breakdown_line = f'<div class="plan-hero-sub">{e(" · ".join(breakdown_parts))}</div>' if breakdown_parts else ""
     goal_saved_card = f"""
-      <div class="group-card pad" style="margin-bottom:10px;">
-        <div class="mono-label">Saved in {e(monthly_savings['month_label'])}</div>
-        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:4px;">
-          <strong style="font-family:var(--font-display);font-size:24px;font-weight:500;color:var(--tx);">{e(format_inr(tot_m))}</strong>
-          <span class="micro">{e(format_inr(snap['set_aside_paise']))} total set aside</span>
+      <div class="plan-hero">
+        <div class="plan-hero-kicker">Saved in {e(monthly_savings['month_label'])}</div>
+        <div class="plan-hero-row">
+          <strong class="plan-hero-amt">{e(format_inr(tot_m))}</strong>
+          <span class="plan-hero-meta">{e(format_inr(snap['set_aside_paise']))} total set aside</span>
         </div>
-        <div class="micro" style="margin-top:4px;">{e(format_inr(lk_m))} locked · {e(format_inr(sw_m))} from leftover · {e(format_inr(unalloc_aside))} free to assign</div>
+        {breakdown_line}
       </div>"""
 
     shortfall_note = (
@@ -210,12 +218,9 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
         window_days=7,
     )
     consistency_card = f"""
-      <div class="group-card pad" style="margin-bottom:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <span class="mono-label">Last 7 days</span>
-          <span class="pill ok">{e(consistency['label'])}</span>
-        </div>
-        <div class="micro" style="margin-top:4px;">Promises track how you spend. One rough day never resets you to zero.</div>
+      <div class="plan-flat-stat">
+        <span class="mono-label">Last 7 days</span>
+        <span class="plan-flat-stat-val">{e(consistency['label'])}</span>
       </div>"""
 
     add_promise_form = f"""
@@ -276,33 +281,36 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
         p_progress = str(p_eval["summary"]) or compute_promise_progress(
             str(active_promise["text"]), str(active_promise["week_start_iso"]), facts
         )
-        status_cls = "warn" if p_eval["status"] in {"near", "crossed"} else "ok"
+        p_dot = "status-dot warn" if p_eval["status"] in {"near", "crossed"} else "status-dot ok"
         checkin_btn = (
-            f'<form class="inline" action="/promises/{e(active_promise["id"])}/checkin" method="post" style="margin-top:8px;">'
-            f'<button type="submit" class="btn-chip primary">{"Done today" if p_eval["done_today"] else "Mark done today"}</button></form>'
+            f'<form class="inline" action="/promises/{e(active_promise["id"])}/checkin" method="post" style="margin-top:10px;">'
+            f'<button type="submit" class="btn-chip primary" style="height:30px;font-size:12px;">{"Done today" if p_eval["done_today"] else "Mark done today"}</button></form>'
             if p_eval["rule_type"] == "custom_habit"
             else ""
         )
         promise_block = f"""
         {consistency_card}
-        <div class="twilight-card">
-          <div class="hero-label" style="display:flex;justify-content:space-between;align-items:center;"><span>Active promise</span><span class="pill {status_cls}">{e(str(p_eval['status']).replace('_', ' ').capitalize())}</span></div>
-          <div style="font-family:var(--font-display);font-size:22px;font-weight:500;margin:2px 0 6px;line-height:1.25;color:var(--tx);">{e(active_promise['text'])}</div>
-          <div style="font-size:12.5px;color:var(--tx-2);">{e(p_progress)}</div>
-          <div class="cmp-track" style="margin-top:8px;height:6px;"><div class="cmp-bar {'warn' if p_eval['status'] in {'near','crossed'} else 'pos'}" style="width:{min(100, int(p_eval['pct']))}%"></div></div>
+        <div class="promise-clean-card">
+          <div class="promise-clean-head">
+            <span class="promise-clean-kicker"><span class="{p_dot}" aria-hidden="true"></span>Active promise</span>
+            <span class="promise-clean-status">{e(str(p_eval['status']).replace('_', ' ').capitalize())}</span>
+          </div>
+          <div class="promise-clean-title">{e(active_promise['text'])}</div>
+          <div class="promise-clean-sub">{e(p_progress)}</div>
+          <div class="status-meter" style="margin-top:10px;"><div class="status-meter-fill {'warn' if p_eval['status'] in {'near','crossed'} else 'pos'}" style="width:{max(4, min(100, int(p_eval['pct'])))}%"></div></div>
           {checkin_btn}
-          <div class="outcome-bar">
+          <div class="promise-outcome-row">
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="kept">
-              <button type="submit" class="outcome-btn kept" style="width:100%;">{e(ui['kept'])}</button>
+              <button type="submit" class="promise-out-btn">{e(ui['kept'])}</button>
             </form>
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="partial">
-              <button type="submit" class="outcome-btn partial" style="width:100%;">{e(ui['partial'])}</button>
+              <button type="submit" class="promise-out-btn">{e(ui['partial'])}</button>
             </form>
             <form action="/promises/{e(active_promise['id'])}/outcome" method="post">
               <input type="hidden" name="outcome" value="missed">
-              <button type="submit" class="outcome-btn" style="width:100%;">{e(ui['missed'])}</button>
+              <button type="submit" class="promise-out-btn">{e(ui['missed'])}</button>
             </form>
           </div>
         </div>
@@ -429,13 +437,14 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
         <h2 class="section-title">This cycle</h2>
         <span class="micro">{e(format_inr(snap['committed_bills_paise']))} held</span>
       </div>
-      <div class="flat-list">{bills_html}</div>
+      <div class="rec-card-list">{bills_html}</div>
       {add_bill_toggle}
     </div>
 
-    <div class="plan-util-strip">
-      <a href="/buy" class="btn-secondary plan-util-btn">Buy? calculator</a>
-      <a href="/ask" class="btn-secondary plan-util-btn">Ask Pip</a>
+    <div class="plan-util-links">
+      <a href="/buy" class="plan-util-link">Buy? calculator</a>
+      <span class="plan-util-dot" aria-hidden="true">·</span>
+      <a href="/ask" class="plan-util-link">Ask Pip</a>
     </div>
     """
     return render_page(
@@ -453,35 +462,40 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
 def _render_recurring_row(b: Any) -> str:
     is_paid = int(b["is_paid"] or 0) == 1
     is_active = (int(b["is_active"]) if "is_active" in b.keys() and b["is_active"] is not None else 1) == 1
-    title_style = "text-decoration:line-through;color:var(--tx-3);" if (is_paid or not is_active) else ""
-    badge = '<span class="pill">Skipped</span>' if not is_active else ('<span class="pill ok">Paid</span>' if is_paid else "")
-    skip_lbl = "Skip this cycle" if is_active else "Resume"
+    card_cls = "rec-card is-muted" if (is_paid or not is_active) else "rec-card"
+    state_tag = '<span class="rec-tag">Skipped</span>' if not is_active else ('<span class="rec-tag ok">Paid</span>' if is_paid else "")
+    skip_lbl = "Skip" if is_active else "Resume"
     pay_btn = (
         f'<form class="inline" action="/review/bills/{e(b["id"])}/pay" method="post">'
-        f'<button type="submit" class="btn-chip primary">Pay &amp; mark paid</button></form>'
+        f'<button type="submit" class="rec-pay-btn">Pay</button></form>'
         if (is_active and not is_paid)
         else ""
     )
     paid_btn = (
         f'<form class="inline" action="/review/bills/{e(b["id"])}/toggle" method="post">'
-        f'<button type="submit" class="btn-chip">{"Undo paid" if is_paid else "Mark paid"}</button></form>'
+        f'<button type="submit" class="rec-text-btn">{"Undo" if is_paid else "Mark paid"}</button></form>'
         if is_active
         else ""
     )
-    return f"""<div class="open-row">
-      <div class="open-row-top">
-        <span style="{title_style}"><strong>{e(b['name'])}</strong> <span class="micro" style="white-space:nowrap;">due {e(friendly_date(str(b['due_date_iso'])))}</span> {badge}</span>
-        <span class="num" style="font-weight:600;{'color:var(--tx-3);' if not is_active else ''}">{e(format_inr(int(b['amount_paise'])))}</span>
+    return f"""<div class="{card_cls}">
+      <div class="rec-card-top">
+        <div style="min-width:0;">
+          <div class="rec-title">{e(b['name'])} {state_tag}</div>
+          <div class="rec-due">Due {e(friendly_date(str(b['due_date_iso'])))}</div>
+        </div>
+        <div class="rec-amt num">{e(format_inr(int(b['amount_paise'])))}</div>
       </div>
-      <div class="chip-row">
+      <div class="rec-card-actions">
         {pay_btn}
-        {paid_btn}
-        <form class="inline" action="/plan/recurring/{e(b['id'])}/pause" method="post">
-          <button type="submit" class="btn-chip">{skip_lbl}</button>
-        </form>
-        <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post">
-          <button type="submit" class="btn-chip">Remove</button>
-        </form>
+        <div class="rec-text-group">
+          {paid_btn}
+          <form class="inline" action="/plan/recurring/{e(b['id'])}/pause" method="post">
+            <button type="submit" class="rec-text-btn">{skip_lbl}</button>
+          </form>
+          <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post">
+            <button type="submit" class="rec-text-btn danger">Remove</button>
+          </form>
+        </div>
       </div>
     </div>"""
 
