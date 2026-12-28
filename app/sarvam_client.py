@@ -358,17 +358,24 @@ async def chat_with_tools_105b(
     *,
     tools: list[dict[str, Any]] | None = None,
     tool_choice: str = "auto",
+    temperature: float = 0.2,
+    reasoning_effort: str | None = "low",
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
-    """Call Sarvam 105B V2 chat completions with optional OpenAI-compatible tool definitions."""
+    """Call Sarvam 105B V2 chat completions with explicit tuning & tool definitions."""
     headers = {
         "api-subscription-key": get_api_key(),
         "Content-Type": "application/json",
     }
+    resolved_max_tokens = max_tokens if max_tokens is not None else (3000 if reasoning_effort else 800)
     payload: dict[str, Any] = {
         "model": "sarvam-105b",
         "messages": messages,
-        "temperature": 0.0,
+        "temperature": temperature,
+        "max_tokens": resolved_max_tokens,
     }
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice

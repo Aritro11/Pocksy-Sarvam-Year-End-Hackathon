@@ -12,6 +12,7 @@ Provides:
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -20,6 +21,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from app.db import (
     _now_iso,
     consume_sarvam_quota,
+    create_agent_thread,
+    ensure_default_thread,
     get_active_display_lang,
     get_agent_activity,
     get_agent_memories,
@@ -27,6 +30,7 @@ from app.db import (
     get_agent_settings,
     get_conn,
     get_pending_agent_actions,
+    list_agent_threads,
     log_agent_activity,
     update_agent_settings,
 )
@@ -34,6 +38,7 @@ from app.i18n import get_lang_spec, get_ui_strings
 from app.pip_agent import (
     CAPABILITY_LABELS,
     TOOL_LABELS,
+    _summarize_proposed_action,
     approve_pending_action,
     dismiss_pending_action,
     run_pip_turn,
@@ -53,7 +58,59 @@ from app.ui import SPEAKER_SVG, SPARKLE_SVG, e, render_page
 router = APIRouter()
 
 
-def _render_pending_cards(pending_rows: list) -> str:
+def _format_pip_reply_html(raw: str) -> str:
+    """Safely format Pip's plain text / light markdown into clean HTML (escape first -> zero XSS)."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    # Split inline numbered lists like "1. Foo 2. Bar" onto separate lines (never break years like "2027.")
+    text = re.sub(r"\s+(?=(?:[1-9]|1[0-9])\.\s+(?:[A-Z]|\*\*))", "\n", text)
+
+    def _inline(s: str) -> str:
+        esc = e(s)
+        return re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", esc)
+
+    blocks = [b.strip() for b in re.split(r"\n{2,}", text) if b.strip()]
+    out: list[str] = []
+    for block in blocks:
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if all(re.match(r"^[-•]\s+", ln) for ln in lines):
+            items = "".join(f"<li>{_inline(re.sub(r'^[-•]\s+', '', ln))}</li>" for ln in lines)
+            out.append(f'<ul class="pip-list">{items}</ul>')
+        elif all(re.match(r"^\d+\.\s+", ln) for ln in lines):
+            items = "".join(f"<li>{_inline(re.sub(r'^\d+\.\s+', '', ln))}</li>" for ln in lines)
+            out.append(f'<ol class="pip-list">{items}</ol>')
+        else:
+            # Handle mixed intro + bullet lines inside the same block
+            buf_p: list[str] = []
+            buf_li: list[str] = []
+            buf_tag = "ul"
+            for ln in lines:
+                if re.match(r"^[-•]\s+", ln):
+                    if buf_p:
+                        out.append(f"<p>{'<br>'.join(_inline(x) for x in buf_p)}</p>")
+                        buf_p = []
+                    buf_tag = "ul"
+                    buf_li.append(f"<li>{_inline(re.sub(r'^[-•]\s+', '', ln))}</li>")
+                elif re.match(r"^\d+\.\s+", ln):
+                    if buf_p:
+                        out.append(f"<p>{'<br>'.join(_inline(x) for x in buf_p)}</p>")
+                        buf_p = []
+                    buf_tag = "ol"
+                    buf_li.append(f"<li>{_inline(re.sub(r'^\d+\.\s+', '', ln))}</li>")
+                else:
+                    if buf_li:
+                        out.append(f'<{buf_tag} class="pip-list">{"".join(buf_li)}</{buf_tag}>')
+                        buf_li = []
+                    buf_p.append(ln)
+            if buf_li:
+                out.append(f'<{buf_tag} class="pip-list">{"".join(buf_li)}</{buf_tag}>')
+            if buf_p:
+                out.append(f"<p>{'<br>'.join(_inline(x) for x in buf_p)}</p>")
+    return "".join(out)
+
+
+def _render_pending_cards(conn, profile_id: str, pending_rows: list) -> str:
     if not pending_rows:
         return ""
     cards = []
@@ -61,24 +118,27 @@ def _render_pending_cards(pending_rows: list) -> str:
         cap = str(p["capability"])
         cap_lbl = CAPABILITY_LABELS.get(cap, cap)
         aid = str(p["id"])
+        # Always render card summary directly from payload_json in code (never trust stored/model text)
+        try:
+            payload = json.loads(str(p["payload_json"]))
+            card_summary = _summarize_proposed_action(conn, profile_id, str(p["action_type"]), payload) if isinstance(payload, dict) else str(p["summary_text"])
+        except (ValueError, TypeError):
+            card_summary = str(p["summary_text"])
         cards.append(
-            f"""<div class="group-card pad" style="margin-top:10px;border:1px solid var(--indigo-200);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-                <span class="pill warn">Approval needed</span>
-                <span class="micro">{e(cap_lbl)}</span>
-              </div>
-              <div style="font-size:14px;font-weight:600;color:var(--tx);margin-bottom:10px;">{e(p['summary_text'])}</div>
-              <div class="chip-row" style="gap:6px;">
+            f"""<div class="pip-approval-card">
+              <div class="pip-approval-meta">Needs your OK · {e(cap_lbl)}</div>
+              <div class="pip-approval-text">{e(card_summary)}</div>
+              <div class="chip-row" style="gap:8px;">
                 <form class="inline" action="/ask/actions/{e(aid)}/approve" method="post">
                   <input type="hidden" name="mode" value="once">
-                  <button type="submit" class="btn-chip primary">Allow this time</button>
+                  <button type="submit" class="btn-chip primary">Allow</button>
                 </form>
                 <form class="inline" action="/ask/actions/{e(aid)}/approve" method="post">
                   <input type="hidden" name="mode" value="always">
                   <button type="submit" class="btn-chip">Always allow</button>
                 </form>
                 <form class="inline" action="/ask/actions/{e(aid)}/dismiss" method="post">
-                  <button type="submit" class="btn-chip">Dismiss</button>
+                  <button type="submit" class="pip-text-btn">Skip</button>
                 </form>
               </div>
             </div>"""
@@ -95,11 +155,23 @@ def _render_pip_workspace(
     error: str = "",
     notice: str = "",
     prefill: str = "",
+    thread_id: str | None = None,
 ) -> HTMLResponse:
     pid = str(profile["id"])
     spec = get_lang_spec(lang)
     settings = get_agent_settings(conn, pid)
-    messages = get_agent_messages(conn, pid, limit=24)
+    active_thread_id = thread_id.strip() if thread_id else ""
+    if active_thread_id:
+        t_row = conn.execute(
+            "SELECT id FROM agent_threads WHERE id = ? AND profile_id = ?",
+            (active_thread_id, pid),
+        ).fetchone()
+        if t_row is None:
+            active_thread_id = ensure_default_thread(conn, pid)
+    else:
+        active_thread_id = ensure_default_thread(conn, pid)
+    threads = list_agent_threads(conn, pid, limit=15)
+    messages = get_agent_messages(conn, pid, limit=24, thread_id=active_thread_id)
     pending = get_pending_agent_actions(conn, pid)
 
     notice_html = f'<div class="toast"><span>{e(notice)}</span></div>' if notice else ""
@@ -112,6 +184,7 @@ def _render_pip_workspace(
     )
     key_note = "" if sarvam_configured() else '<div class="warn-callout">Add SARVAM_API_KEY in .env.local to chat with Pip live.</div>'
 
+    is_latest_thread = bool(threads) and str(threads[0]["id"]) == active_thread_id
     pending_by_msg: dict[str, list] = {}
     orphan_pending: list = []
     msg_ids = {str(m["id"]) for m in messages}
@@ -119,7 +192,7 @@ def _render_pip_workspace(
         mid = str(p["message_id"] or "")
         if mid and mid in msg_ids:
             pending_by_msg.setdefault(mid, []).append(p)
-        else:
+        elif not mid and is_latest_thread:
             orphan_pending.append(p)
 
     thread_parts: list[str] = []
@@ -133,7 +206,7 @@ def _render_pip_workspace(
                 tools = json.loads(str(m["tools_json"] or "[]"))
             except json.JSONDecodeError:
                 tools = []
-            chips = "".join(f'<span class="pill ok">{e(TOOL_LABELS.get(str(t), str(t).replace("_", " ").capitalize()))}</span>' for t in tools[:5])
+            chips = "".join(f'<span class="pill ok">{e(TOOL_LABELS.get(str(t), str(t).replace("_", " ").capitalize()))}</span>' for t in list(dict.fromkeys(str(x) for x in tools))[:5])
             tools_row = f'<div class="chip-row" style="margin-top:8px;">{chips}</div>' if chips else ""
             is_latest = idx == last_asst_idx
             play_html = ""
@@ -146,15 +219,14 @@ def _render_pip_workspace(
             text_id_attr = ' id="askAnswerText"' if is_latest else ""
             thread_parts.append(
                 f"""<div class="ask-answer">
-                  <div class="mono-label" style="color:var(--indigo-700);margin-bottom:6px;display:flex;align-items:center;gap:5px;"><span class="sparkle-ico">{SPARKLE_SVG}</span>Pip</div>
-                  <div{text_id_attr}>{e(m['content'])}</div>
+                  <div class="pip-reply-body"{text_id_attr}>{_format_pip_reply_html(str(m['content']))}</div>
                   {play_html}
                   {tools_row}
                 </div>
-                {_render_pending_cards(pending_by_msg.get(mid, []))}"""
+                {_render_pending_cards(conn, pid, pending_by_msg.get(mid, []))}"""
             )
     if orphan_pending:
-        thread_parts.append(_render_pending_cards(orphan_pending))
+        thread_parts.append(_render_pending_cards(conn, pid, orphan_pending))
 
     # Show only non-default permission overrides to keep the chat header uncluttered
     override_chips = "".join(
@@ -165,10 +237,24 @@ def _render_pip_workspace(
     )
 
     mic_svg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>'
+    plus_svg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>'
     clear_btn = (
-        '<form class="inline" action="/ask/clear" method="post" onsubmit="return confirm(\'Clear Pip chat history? Ledger and memories stay intact.\');">'
-        '<button type="submit" class="btn-chip">Clear chat</button></form>'
+        f'<form class="inline" action="/ask/clear" method="post" onsubmit="return confirm(\'Clear this chat? Other chats, ledger, and memories stay intact.\');">'
+        f'<input type="hidden" name="thread_id" value="{e(active_thread_id)}">'
+        f'<button type="submit" class="pip-head-btn">Clear</button></form>'
         if messages
+        else ""
+    )
+    thread_items_html = "".join(
+        f'<a href="/ask?thread={e(t["id"])}" class="pip-chat-item{" active" if str(t["id"]) == active_thread_id else ""}">{e(str(t["title"]) or "New chat")}</a>'
+        for t in threads
+    )
+    chats_menu_html = (
+        f'<details class="pip-chats-menu">'
+        f'<summary class="pip-head-btn">Chats ({len(threads)})</summary>'
+        f'<div class="pip-chats-pop">{thread_items_html}</div>'
+        f'</details>'
+        if len(threads) > 1
         else ""
     )
 
@@ -176,19 +262,15 @@ def _render_pip_workspace(
     prompts_empty_html = f"""
       <div class="pip-prompts">
         <button type="button" class="prompt-card" data-q="How is my Safe today, limit, and goal pace looking?"{dis_attr}>
-          <span class="prompt-card-sub">Check-in</span>
           <span class="prompt-card-title">Today &amp; goal pace</span>
         </button>
         <button type="button" class="prompt-card" data-q="Can I buy ₹1,500 headphones today without hurting my goal?"{dis_attr}>
-          <span class="prompt-card-sub">Plan</span>
           <span class="prompt-card-title">Test ₹1,500 buy</span>
         </button>
         <button type="button" class="prompt-card" data-q="Log ₹40 chai in Food today"{dis_attr}>
-          <span class="prompt-card-sub">Log</span>
           <span class="prompt-card-title">Add ₹40 chai</span>
         </button>
         <button type="button" class="prompt-card" data-q="Check my unpaid bills, leaks, and active promise"{dis_attr}>
-          <span class="prompt-card-sub">Review</span>
           <span class="prompt-card-title">Bills &amp; promise</span>
         </button>
       </div>"""
@@ -214,9 +296,8 @@ def _render_pip_workspace(
         if thread_parts
         else (
             f'<div class="pip-empty">'
-            f'<div class="pip-empty-ico">{SPARKLE_SVG}</div>'
             f'<div class="pip-empty-title">Ask Pip</div>'
-            f'<div class="pip-empty-sub">Check today’s budget, test a buy, or log an entry. Play answer is available on replies.</div>'
+            f'<div class="pip-empty-sub">Check today’s budget, test a buy, or log a spend.</div>'
             f'{prompts_empty_html}'
             f'</div>'
         )
@@ -225,15 +306,22 @@ def _render_pip_workspace(
     send_svg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>'
 
     body = f"""
-    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/ask")}
-    <div class="page-head" style="margin-bottom:6px;">
-      <h1 style="font-size:22px;">{e(ui['ask_title'])}</h1>
-      <div style="display:flex;gap:6px;align-items:center;">
-        <a href="/ask/activity" class="btn-chip" style="text-decoration:none;">Activity</a>
-        <a href="/ask/settings" class="btn-chip" style="text-decoration:none;">Controls</a>
+    {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url=f"/ask?thread={active_thread_id}")}
+    <div class="pip-bar">
+      <div class="pip-bar-left">
+        <h1 class="pip-bar-title">{e(ui['ask_title'])}</h1>
+        {chats_menu_html}
+      </div>
+      <div class="pip-bar-right">
+        <form class="inline" action="/ask/new" method="post">
+          <button type="submit" class="pip-new-btn" aria-label="New chat" title="New chat">{plus_svg}</button>
+        </form>
+        {clear_btn}
+        <a href="/ask/activity" class="pip-head-link">Activity</a>
+        <a href="/ask/settings" class="pip-head-link">Controls</a>
       </div>
     </div>
-    {f'<div class="chip-row" style="margin-bottom:6px;">{override_chips}{clear_btn}</div>' if (override_chips or clear_btn) else ''}
+    {f'<div class="chip-row" style="margin-bottom:6px;">{override_chips}</div>' if override_chips else ''}
     {notice_html}
     {disabled_html}
     {key_note}
@@ -250,6 +338,7 @@ def _render_pip_workspace(
         <div id="askVoiceStatus" class="micro" style="text-align:center;margin-bottom:4px;"></div>
       </div>
       <form action="/ask" method="post" class="pip-composer">
+        <input type="hidden" name="thread_id" value="{e(active_thread_id)}">
         <input id="askInput" type="text" name="question" value="{e(prefill)}" placeholder="{e(ui['ask_placeholder'])}" {'disabled' if not settings['enabled'] else ''} autocomplete="off" required>
         <button type="button" id="askMicBtn" class="pip-icon-btn" aria-label="Speak to Pip" {'disabled' if not settings['enabled'] else ''}>{mic_svg}<span id="askMicLabel" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Voice</span></button>
         <button type="submit" class="pip-icon-btn send" aria-label="{e(ui['ask_btn'])}" {'disabled' if not settings['enabled'] else ''}>{send_svg}</button>
@@ -359,6 +448,9 @@ def _render_pip_workspace(
                 const ext = cleanType.includes('mp4') ? 'm4a' : (cleanType.includes('ogg') ? 'ogg' : 'webm');
                 const fd = new FormData();
                 fd.append('audio', new Blob(chunks, { type: cleanType }), 'pip.' + ext);
+                const thrInp = document.querySelector('.pip-composer input[name="thread_id"]');
+                const activeThr = thrInp ? thrInp.value : '';
+                if (activeThr) fd.append('thread_id', activeThr);
                 try {
                   const resp = await fetch('/ask/voice', { method: 'POST', body: fd });
                   const data = await resp.json();
@@ -366,7 +458,7 @@ def _render_pip_workspace(
                     if (vStatus) vStatus.textContent = data.error || 'Voice message failed.';
                     return;
                   }
-                  window.location.href = '/ask';
+                  window.location.href = activeThr ? ('/ask?thread=' + encodeURIComponent(activeThr)) : '/ask';
                 } catch (err) {
                   if (vStatus) vStatus.textContent = 'Upload failed. Check connection.';
                 }
@@ -406,19 +498,51 @@ def _render_pip_workspace(
     )
 
 
+def _set_flash_cookie(resp: RedirectResponse, text: str) -> RedirectResponse:
+    from urllib.parse import quote as _quote
+
+    resp.set_cookie(
+        "pocksy_pip_flash",
+        _quote(text[:200]),
+        max_age=30,
+        httponly=True,
+        samesite="lax",
+        path="/ask",
+    )
+    return resp
+
+
 @router.get("/ask", response_class=HTMLResponse)
-async def ask_page(request: Request, msg: str = "") -> HTMLResponse:
+async def ask_page(request: Request, thread: str = "") -> HTMLResponse:
+    from urllib.parse import unquote as _unquote
+
+    raw_flash = request.cookies.get("pocksy_pip_flash", "")
+    notice = _unquote(raw_flash) if raw_flash else ""
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         lang = get_active_display_lang(conn, profile, session_token=token)
         ui = get_ui_strings(conn, lang)
-        return _render_pip_workspace(conn, profile, lang, ui, notice=msg)
+        resp = _render_pip_workspace(conn, profile, lang, ui, notice=notice, thread_id=thread or None)
+    if raw_flash:
+        resp.delete_cookie("pocksy_pip_flash", path="/ask")
+    return resp
+
+
+@router.post("/ask/new")
+async def ask_new_thread(request: Request) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        tid = create_agent_thread(conn, str(profile["id"]), title="New chat")
+        conn.commit()
+    return RedirectResponse(url=f"/ask?thread={tid}", status_code=303)
 
 
 @router.post("/ask", response_class=HTMLResponse)
-async def ask_submit(request: Request, question: str = Form(...)) -> HTMLResponse:
+async def ask_submit(request: Request, question: str = Form(...), thread_id: str = Form(default="")) -> HTMLResponse:
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         if profile is None:
@@ -426,14 +550,14 @@ async def ask_submit(request: Request, question: str = Form(...)) -> HTMLRespons
         lang = get_active_display_lang(conn, profile, session_token=token)
         ui = get_ui_strings(conn, lang)
         if not sarvam_configured():
-            return _render_pip_workspace(conn, profile, lang, ui, error="SARVAM_API_KEY is not configured.", prefill=question)
+            return _render_pip_workspace(conn, profile, lang, ui, error="SARVAM_API_KEY is not configured.", prefill=question, thread_id=thread_id or None)
         allowed, quota_err = consume_sarvam_quota(conn, client_ip(request), units=1)
         if not allowed:
-            return _render_pip_workspace(conn, profile, lang, ui, error=quota_err, prefill=question)
-        res = await run_pip_turn(conn, profile, question, display_lang=lang)
+            return _render_pip_workspace(conn, profile, lang, ui, error=quota_err, prefill=question, thread_id=thread_id or None)
+        res = await run_pip_turn(conn, profile, question, display_lang=lang, thread_id=thread_id or None)
         if not res.get("ok"):
-            return _render_pip_workspace(conn, profile, lang, ui, error=str(res.get("error") or "Could not reply."), prefill=question)
-        return _render_pip_workspace(conn, profile, lang, ui)
+            return _render_pip_workspace(conn, profile, lang, ui, error=str(res.get("error") or "Could not reply."), prefill=question, thread_id=thread_id or None)
+        return _render_pip_workspace(conn, profile, lang, ui, thread_id=thread_id or None)
 
 
 @router.post("/ask/voice")
@@ -441,6 +565,7 @@ async def ask_voice_submit(
     request: Request,
     audio: UploadFile = File(...),
     spoken_lang: str = Form(default="unknown"),
+    thread_id: str = Form(default=""),
 ) -> JSONResponse:
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
@@ -464,6 +589,7 @@ async def ask_voice_submit(
             audio.content_type or "audio/webm",
             display_lang=lang,
             spoken_lang=spoken_lang,
+            thread_id=thread_id or None,
         )
     if not res.get("ok"):
         return JSONResponse({"ok": False, "error": str(res.get("error") or "Voice message failed.")}, status_code=502)
@@ -503,10 +629,9 @@ async def approve_action_route(request: Request, action_id: str, mode: str = For
             return RedirectResponse(url="/onboarding", status_code=303)
         res = approve_pending_action(conn, profile, action_id, always_allow=always)
     if not res.get("ok"):
-        return RedirectResponse(url=f"/ask?msg={str(res.get('error') or 'Could not approve').replace(' ', '+')}", status_code=303)
+        return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), str(res.get("error") or "Could not approve"))
     suffix = " (Always allow enabled)" if always else ""
-    msg = f"{res['summary']}{suffix}".replace(" ", "+")
-    return RedirectResponse(url=f"/ask?msg={msg}", status_code=303)
+    return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), f"{res['summary']}{suffix}")
 
 
 @router.post("/ask/actions/{action_id}/dismiss")
@@ -516,18 +641,24 @@ async def dismiss_action_route(request: Request, action_id: str) -> RedirectResp
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         dismiss_pending_action(conn, profile, action_id)
-    return RedirectResponse(url="/ask?msg=Action+dismissed", status_code=303)
+    return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), "Action dismissed")
 
 
 @router.post("/ask/clear")
-async def clear_chat_route(request: Request) -> RedirectResponse:
+async def clear_chat_route(request: Request, thread_id: str = Form(default="")) -> RedirectResponse:
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
-        conn.execute("DELETE FROM agent_messages WHERE profile_id = ?", (profile["id"],))
+        pid = str(profile["id"])
+        if thread_id.strip():
+            conn.execute("DELETE FROM agent_messages WHERE profile_id = ? AND thread_id = ?", (pid, thread_id.strip()))
+            conn.execute("UPDATE agent_threads SET title = 'New chat', updated_at = ? WHERE id = ? AND profile_id = ?", (_now_iso(), thread_id.strip(), pid))
+            conn.commit()
+            return _set_flash_cookie(RedirectResponse(url=f"/ask?thread={thread_id.strip()}", status_code=303), "Chat cleared")
+        conn.execute("DELETE FROM agent_messages WHERE profile_id = ?", (pid,))
         conn.commit()
-    return RedirectResponse(url="/ask?msg=Chat+cleared", status_code=303)
+        return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), "Chat cleared")
 
 
 @router.get("/ask/settings", response_class=HTMLResponse)

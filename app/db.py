@@ -316,9 +316,19 @@ def init_db(db_path: Path | None = None) -> None:
                 FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS agent_threads (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT 'New chat',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS agent_messages (
                 id TEXT PRIMARY KEY,
                 profile_id TEXT NOT NULL,
+                thread_id TEXT,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
                 tools_json TEXT NOT NULL DEFAULT '[]',
@@ -503,19 +513,21 @@ def set_display_lang(
 
 
 def consume_sarvam_quota(conn: sqlite3.Connection, ip_addr: str, units: int = 1) -> tuple[bool, str]:
-    """Enforce per-IP and global daily caps on Sarvam API calls."""
+    """Enforce per-IP (default 50/day) and global daily caps; unlimited on localhost dev."""
     safe_units = max(1, int(units))
+    clean_ip = (ip_addr or "unknown").strip()[:64] or "unknown"
+    if clean_ip in {"127.0.0.1", "::1", "localhost"} and os.getenv("POCKSY_ENFORCE_LOCAL_LIMIT", "") != "1":
+        return (True, "")
     try:
-        ip_limit = max(1, int(os.getenv("POCKSY_DAILY_IP_LIMIT", "40")))
+        ip_limit = max(1, int(os.getenv("POCKSY_DAILY_IP_LIMIT", "50")))
     except ValueError:
-        ip_limit = 40
+        ip_limit = 50
     try:
         global_limit = max(1, int(os.getenv("POCKSY_DAILY_GLOBAL_LIMIT", "300")))
     except ValueError:
         global_limit = 300
 
     today = today_iso()
-    clean_ip = (ip_addr or "unknown").strip()[:64] or "unknown"
 
     ip_row = conn.execute(
         "SELECT calls FROM api_usage WHERE date_iso = ? AND ip_addr = ?",
@@ -1492,11 +1504,72 @@ def get_agent_memories(conn: sqlite3.Connection, profile_id: str, *, active_only
     ).fetchall()
 
 
-def get_agent_messages(conn: sqlite3.Connection, profile_id: str, *, limit: int = 30) -> list[sqlite3.Row]:
-    rows = conn.execute(
-        "SELECT * FROM agent_messages WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?",
-        (profile_id, max(1, min(100, limit))),
+def _ensure_agent_thread_column(conn: sqlite3.Connection) -> None:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(agent_messages)").fetchall()}
+    if "thread_id" not in cols:
+        conn.execute("ALTER TABLE agent_messages ADD COLUMN thread_id TEXT")
+
+
+def create_agent_thread(conn: sqlite3.Connection, profile_id: str, title: str = "New chat") -> str:
+    _ensure_agent_thread_column(conn)
+    tid = "thr-" + uuid.uuid4().hex[:10]
+    now = _now_iso()
+    conn.execute(
+        "INSERT INTO agent_threads(id, profile_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        (tid, profile_id, (title or "New chat").strip()[:60] or "New chat", now, now),
+    )
+    return tid
+
+
+def list_agent_threads(conn: sqlite3.Connection, profile_id: str, *, limit: int = 20) -> list[sqlite3.Row]:
+    _ensure_agent_thread_column(conn)
+    return conn.execute(
+        "SELECT * FROM agent_threads WHERE profile_id = ? ORDER BY updated_at DESC LIMIT ?",
+        (profile_id, max(1, min(50, limit))),
     ).fetchall()
+
+
+def ensure_default_thread(conn: sqlite3.Connection, profile_id: str) -> str:
+    _ensure_agent_thread_column(conn)
+    latest = conn.execute(
+        "SELECT id FROM agent_threads WHERE profile_id = ? ORDER BY updated_at DESC LIMIT 1",
+        (profile_id,),
+    ).fetchone()
+    if latest:
+        return str(latest["id"])
+    # Migrate any legacy NULL-thread messages into the initial thread
+    legacy = conn.execute(
+        "SELECT content FROM agent_messages WHERE profile_id = ? AND thread_id IS NULL ORDER BY created_at ASC LIMIT 1",
+        (profile_id,),
+    ).fetchone()
+    title = str(legacy["content"]).strip()[:42] if legacy else "New chat"
+    tid = create_agent_thread(conn, profile_id, title=title or "New chat")
+    conn.execute(
+        "UPDATE agent_messages SET thread_id = ? WHERE profile_id = ? AND thread_id IS NULL",
+        (tid, profile_id),
+    )
+    conn.commit()
+    return tid
+
+
+def get_agent_messages(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    *,
+    limit: int = 30,
+    thread_id: str | None = None,
+) -> list[sqlite3.Row]:
+    _ensure_agent_thread_column(conn)
+    if thread_id:
+        rows = conn.execute(
+            "SELECT * FROM agent_messages WHERE profile_id = ? AND thread_id = ? ORDER BY created_at DESC LIMIT ?",
+            (profile_id, thread_id, max(1, min(100, limit))),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM agent_messages WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?",
+            (profile_id, max(1, min(100, limit))),
+        ).fetchall()
     return list(reversed(rows))
 
 
