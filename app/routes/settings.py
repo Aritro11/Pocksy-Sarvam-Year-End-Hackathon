@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-from datetime import date
+from datetime import date, timedelta
 import io
 import json
 import uuid
@@ -61,6 +61,12 @@ _BUDGET_PERIODS = (
     ("daily", "Daily"),
     ("weekly", "Weekly"),
     ("monthly", "Monthly"),
+)
+_BALANCE_REMINDER_OPTIONS = (
+    (7, "Every 7 days"),
+    (15, "Every 15 days"),
+    (30, "Every 30 days"),
+    (90, "Every 3 months"),
 )
 _CADENCES = (
     ("monthly", "Monthly (30d)"),
@@ -123,6 +129,8 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
     )
     cur_style = normalize_saving_style(str(profile["saving_style"] if "saving_style" in profile.keys() else "save_first"))
     cur_period = normalize_budget_period(str(profile["budget_period"] if "budget_period" in profile.keys() else "daily"))
+    raw_rem = int(profile["balance_check_interval_days"] if "balance_check_interval_days" in profile.keys() and profile["balance_check_interval_days"] else 30)
+    cur_bal_rem = raw_rem if raw_rem in {7, 15, 30, 90} else 30
     cur_bal_floor = int(profile["balance_floor_paise"] if "balance_floor_paise" in profile.keys() else 0)
     cur_cadence = str(profile["inflow_cadence"] if "inflow_cadence" in profile.keys() else "monthly")
     cur_runway = int(profile["target_runway_days"] if "target_runway_days" in profile.keys() and profile["target_runway_days"] else 45)
@@ -143,6 +151,10 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
     period_opts = "".join(
         f'<option value="{val}"{" selected" if val == cur_period else ""}>{e(lbl)}</option>'
         for val, lbl in _BUDGET_PERIODS
+    )
+    bal_rem_opts = "".join(
+        f'<option value="{val}"{" selected" if val == cur_bal_rem else ""}>{e(lbl)}</option>'
+        for val, lbl in _BALANCE_REMINDER_OPTIONS
     )
     cadence_opts = "".join(
         f'<option value="{val}"{" selected" if val == cur_cadence else ""}>{e(lbl)}</option>'
@@ -184,13 +196,17 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
       const capGrp = document.getElementById('setCapFields');
       const sfGrp = document.getElementById('setSfFields');
       const bfGrp = document.getElementById('setBfFields');
+      const rbGrp = document.getElementById('setRebalanceSection');
+      const inflowInp = document.getElementById('s_inflow');
       function sync() {
         const sh = shape ? shape.value : 'fixed_periodic';
         const st = style ? style.value : 'save_first';
         if (fixedGrp) fixedGrp.hidden = (sh === 'irregular');
+        if (inflowInp) inflowInp.required = (sh !== 'irregular');
         if (irregGrp) irregGrp.hidden = (sh !== 'irregular');
         if (mixedGrp) mixedGrp.hidden = (sh !== 'mixed');
         if (capGrp) capGrp.hidden = (st !== 'spend_cap');
+        if (rbGrp) rbGrp.hidden = (st !== 'spend_cap');
         if (sfGrp) sfGrp.hidden = (st !== 'save_first');
         if (bfGrp) bfGrp.hidden = (st !== 'balance_floor');
       }
@@ -226,6 +242,10 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         <label for="s_period">Show safe limit as</label>
         <select id="s_period" name="budget_period">{period_opts}</select>
       </div>
+      <div class="field">
+        <label for="s_bal_rem">Balance check reminder</label>
+        <select id="s_bal_rem" name="balance_check_interval_days">{bal_rem_opts}</select>
+      </div>
       <div id="setBfFields" hidden>
         <div class="field">
           <label for="s_bal_floor">Balance floor (₹)</label>
@@ -253,7 +273,7 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
         </div>
         <div class="field">
           <label for="s_inflow">Next income date</label>
-          <input id="s_inflow" name="next_inflow_date" type="date" value="{e(profile['next_inflow_date'])}" required>
+          <input id="s_inflow" name="next_inflow_date" type="date" value="{e(profile['next_inflow_date'])}">
         </div>
       </div>
       <div id="setIrregFields" hidden>
@@ -295,6 +315,7 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
       <button type="submit" class="btn-primary" style="margin-top:14px;">Save profile</button>
     </form>
 
+    <div id="setRebalanceSection"{' hidden' if cur_style != 'spend_cap' else ''}>
     <div class="section-head"><h2 class="section-title">Month budget rebalance</h2></div>
     <form action="/budget/rebalance" method="post" class="group-card pad">
       <div class="micro" style="margin-bottom:10px;">
@@ -318,6 +339,7 @@ async def settings_page(request: Request, msg: str = "") -> HTMLResponse:
       </div>
       <button type="submit" class="btn-secondary" style="margin-top:12px;">Apply rebalance</button>
     </form>
+    </div>
 
     <div class="section-head"><h2 class="section-title">Accounts</h2><span class="micro">{len(accounts)} total</span></div>
     <div class="group-card">{acc_rows}</div>
@@ -378,7 +400,7 @@ async def update_profile(
     user_name: str = Form(...),
     main_problem: str = Form(...),
     resolution_text: str = Form(...),
-    next_inflow_date: str = Form(...),
+    next_inflow_date: str = Form(default=""),
     income_pattern: str = Form(default=""),
     cashflow_shape: str = Form(default=""),
     saving_style: str = Form(default="save_first"),
@@ -392,6 +414,7 @@ async def update_profile(
     save_first_pct: int = Form(default=0),
     balance_floor: str = Form(default="0"),
     budget_period: str = Form(default="daily"),
+    balance_check_interval_days: int = Form(default=30),
 ) -> RedirectResponse:
     shape = normalize_cashflow_shape(cashflow_shape or income_pattern or "fixed_periodic")
     norm_pattern = income_pattern if income_pattern in {k for k, _ in _INCOME_PATTERNS} else (
@@ -399,13 +422,16 @@ async def update_profile(
     )
     style = normalize_saving_style(saving_style)
     cadence = inflow_cadence if inflow_cadence in {k for k, _ in _CADENCES} else "monthly"
-    safe_date = next_inflow_date.strip()
-    try:
-        date.fromisoformat(safe_date)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Enter a valid inflow date (YYYY-MM-DD).") from exc
     safe_cycle = cadence_to_days(cadence, cycle_days) if cadence != "custom" else max(1, min(365, int(cycle_days or 30)))
     safe_runway = max(7, min(365, int(target_runway_days or 45)))
+    safe_date = next_inflow_date.strip()
+    if not safe_date and shape == "irregular":
+        safe_date = (date.today() + timedelta(days=safe_runway)).isoformat()
+    else:
+        try:
+            date.fromisoformat(safe_date)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Enter a valid inflow date (YYYY-MM-DD).") from exc
     floor_paise = parse_inr_to_paise(floor_amount) or 0
     cap_paise = parse_inr_to_paise(cycle_cap) or 0
     buf_pct = max(0, min(50, int(cycle_cap_buffer_pct or 10)))
@@ -413,6 +439,7 @@ async def update_profile(
     sf_pct = max(0, min(90, int(save_first_pct or 0)))
     bal_floor_paise = parse_inr_to_paise(balance_floor) or 0
     norm_period = normalize_budget_period(budget_period)
+    safe_bal_rem = balance_check_interval_days if balance_check_interval_days in {7, 15, 30, 90} else 30
     clean_res = resolution_text.strip()[:200]
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
@@ -438,7 +465,8 @@ async def update_profile(
                 save_first_target_paise = ?,
                 save_first_pct = ?,
                 balance_floor_paise = ?,
-                budget_period = ?
+                budget_period = ?,
+                balance_check_interval_days = ?
             WHERE id = ?
             """,
             (
@@ -460,6 +488,7 @@ async def update_profile(
                 sf_pct,
                 bal_floor_paise,
                 norm_period,
+                safe_bal_rem,
                 profile["id"],
             ),
         )
@@ -535,6 +564,14 @@ async def export_json(request: Request) -> Response:
             "promises": [dict(r) for r in conn.execute("SELECT * FROM promises WHERE profile_id = ?", (pid,)).fetchall()],
             "goal_sweeps": [dict(r) for r in conn.execute("SELECT * FROM goal_sweeps WHERE profile_id = ?", (pid,)).fetchall()],
             "buy_decisions": [dict(r) for r in conn.execute("SELECT * FROM buy_decisions WHERE profile_id = ?", (pid,)).fetchall()],
+            "goals": [dict(r) for r in conn.execute("SELECT * FROM goals WHERE profile_id = ?", (pid,)).fetchall()],
+            "dues": [dict(r) for r in conn.execute("SELECT * FROM dues WHERE profile_id = ?", (pid,)).fetchall()],
+            "period_adjustments": [dict(r) for r in conn.execute("SELECT * FROM period_adjustments WHERE profile_id = ?", (pid,)).fetchall()],
+            "savings_ledger": [dict(r) for r in conn.execute("SELECT * FROM savings_ledger WHERE profile_id = ?", (pid,)).fetchall()],
+            "agent_memories": [dict(r) for r in conn.execute("SELECT * FROM agent_memories WHERE profile_id = ?", (pid,)).fetchall()],
+            "agent_threads": [dict(r) for r in conn.execute("SELECT * FROM agent_threads WHERE profile_id = ?", (pid,)).fetchall()],
+            "agent_messages": [dict(r) for r in conn.execute("SELECT * FROM agent_messages WHERE profile_id = ?", (pid,)).fetchall()],
+            "agent_activity_log": [dict(r) for r in conn.execute("SELECT * FROM agent_activity_log WHERE profile_id = ?", (pid,)).fetchall()],
         }
     return JSONResponse(
         content=payload,

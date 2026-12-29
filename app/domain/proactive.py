@@ -26,10 +26,11 @@ def evaluate_proactive_cards(
     today_date_iso: str,
     dismissals: set[tuple[str, str]] | None = None,
     enabled: bool = True,
+    balance_check_interval_days: int = 30,
 ) -> dict[str, Any]:
     """Evaluate all proactive rules, apply day-1 & snooze guards, and return a prioritized queue."""
     if not enabled:
-        return {"top": None, "more": [], "total": 0}
+        return {"top": None, "more": [], "total": 0, "reconcile_card": None}
 
     suppressed = dismissals or set()
     cards: list[dict[str, Any]] = []
@@ -182,7 +183,7 @@ def evaluate_proactive_cards(
                 "/review?tab=promise",
                 tone="info",
             )
-        elif promise_eval.get("rule_type") == "custom_habit" and not promise_eval.get("done_today"):
+        elif not is_day_one and promise_eval.get("rule_type") == "custom_habit" and not promise_eval.get("done_today"):
             _add(
                 78,
                 "habit_checkin",
@@ -268,14 +269,17 @@ def evaluate_proactive_cards(
                 tone="info",
             )
         oldest = snap.get("oldest_balance_age_days")
-        if oldest is not None and int(oldest) >= 7:
+        interval_d = int(balance_check_interval_days or 30)
+        if interval_d not in {7, 15, 30, 90}:
+            interval_d = 30
+        if oldest is not None and int(oldest) >= interval_d:
             _add(
                 72,
                 "stale_balance_check",
                 "balances",
                 f"Balances checked {oldest}d ago",
-                "A quick balance check catches forgotten cash or UPI Lite spends.",
-                "Check now",
+                "Update balances or import a statement to catch unlogged cash or UPI.",
+                "Check balances",
                 "/review?tab=balances",
                 tone="info",
             )
@@ -308,10 +312,12 @@ def evaluate_proactive_cards(
         )
 
     cards.sort(key=lambda c: c["priority"])
+    reconcile_card = next((c for c in cards if c["rule_key"] == "stale_balance_check"), None)
     return {
         "top": cards[0] if cards else None,
         "more": cards[1:5],
         "total": len(cards),
+        "reconcile_card": reconcile_card,
     }
 
 
@@ -322,6 +328,8 @@ def get_frequent_spend_chips(txs: list[TxFact], *, limit: int = 4) -> list[dict[
         if t.kind != "expense" or t.direction != "debit":
             continue
         if t.amount_paise <= 0 or t.amount_paise > 50000:
+            continue
+        if (t.category or "").strip().lower() == "bills":
             continue
         payee_clean = (t.payee or "").strip()
         if not payee_clean or len(payee_clean) > 28:

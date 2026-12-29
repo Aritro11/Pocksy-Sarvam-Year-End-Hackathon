@@ -27,6 +27,7 @@ from app.db import (
 from app.domain import format_inr, parse_inr_to_paise
 from app.domain.daily_budget import compute_suggested_cap_paise, normalize_saving_style
 from app.domain.insights import (
+    analyze_spending_patterns,
     compute_category_totals,
     compute_pacing_series,
     compute_promise_progress,
@@ -116,6 +117,13 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
 
     accounts_map = {str(a["id"]): str(a["display_name"]) for a in accounts_all}
     notice = f'<div class="toast"><span>{e(msg)}</span></div>' if msg else ""
+    if msg.startswith("Imported ") and "new" in msg:
+        notice = (
+            f'<div class="toast" style="justify-content:space-between;gap:10px;flex-wrap:wrap;">'
+            f'<span>{e(msg)}</span>'
+            f'<a href="/ask?q=Review+my+recent+imported+transactions+and+tell+me+what+changed" class="btn-chip primary" style="text-decoration:none;flex-shrink:0;">Ask Pip</a>'
+            f'</div>'
+        )
     oldest = snap["oldest_balance_age_days"]
     oldest_txt = f"Oldest check {oldest} days ago" if oldest is not None else "No balance check yet"
 
@@ -151,11 +159,34 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         else ""
     )
 
+    bal_rem_days = int(profile["balance_check_interval_days"] if "balance_check_interval_days" in profile.keys() and profile["balance_check_interval_days"] else 30)
+    if bal_rem_days not in {7, 15, 30, 90}:
+        bal_rem_days = 30
+
+    def _acct_age_meta(acc: Any) -> str:
+        rail = rail_labels.get(str(acc["account_type"]), "Account")
+        raw_ts = acc["balance_checked_at"]
+        if not raw_ts:
+            return f"{e(rail)} · {e(friendly_age(raw_ts))}"
+        age_txt = "Checked " + friendly_age(raw_ts).lower()
+        overdue = False
+        try:
+            ts_d = date.fromisoformat(str(raw_ts)[:10])
+            if (date.today() - ts_d).days >= bal_rem_days:
+                overdue = True
+        except ValueError:
+            pass
+        if overdue:
+            return f'{e(rail)} · <span style="color:var(--warn);font-weight:600;">{e(age_txt)} · Overdue</span>'
+        return f"{e(rail)} · {e(age_txt)}"
+
+    chev_sm = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
     acc_rows = "".join(
-        f"""<div class="bal-row">
-          <div style="min-width:0;">
+        f"""<div class="bal-row bal-row-with-import">
+          <div style="min-width:0;flex:1;">
             <div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{e(a['display_name'])}</div>
-            <div class="micro">{e(rail_labels.get(str(a['account_type']), 'Account'))} · {e(friendly_age(a['balance_checked_at'])) if not a['balance_checked_at'] else 'Checked ' + e(friendly_age(a['balance_checked_at']).lower())}</div>
+            <div class="micro">{_acct_age_meta(a)}</div>
+            <a href="/review/balances/{e(a['id'])}/import" class="bal-import-link">Import statement {chev_sm}</a>
           </div>
           <div class="bal-input-wrap">
             <span class="bal-prefix">₹</span>
@@ -400,6 +431,18 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     worth_sum = compute_worth_it_summary(facts)
     cat_rows = compute_category_totals(facts)
     recurring = detect_recurring_spends(facts)
+    patterns_30 = analyze_spending_patterns(facts, days=30, today_date_iso=today_iso())
+    pattern_highlights = list(patterns_30.get("highlights") or [])
+    if pattern_highlights:
+        ph_items = "".join(f'<div class="open-row" style="padding:10px 0;"><div style="font-size:13px;color:var(--tx);line-height:1.4;">{e(h)}</div></div>' for h in pattern_highlights)
+        pattern_card_html = f"""
+      <div class="section-head" style="margin-top:0;">
+        <h2 class="section-title">Patterns (30 days)</h2>
+        <a href="/ask?q=Explain+my+spending+patterns+and+suggest+one+change" class="link-subtle">Ask Pip</a>
+      </div>
+      <div class="group-card" style="padding:2px 14px;margin-bottom:14px;">{ph_items}</div>"""
+    else:
+        pattern_card_html = ""
     cycle_days = max(1, int(profile["cycle_days"] or 30))
     try:
         next_d = date.fromisoformat(str(profile["next_inflow_date"]))
@@ -734,6 +777,24 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     }})();
     </script>"""
 
+    needs_check_html = ""
+    if reviews_section_html:
+        check_chev = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>'
+        tx_check_cnt = len(review_txs)
+        bulk_btn_html = (
+            f'<form action="/review/checks/resolve-all" method="post" style="margin-bottom:10px;" '
+            f'onsubmit="return confirm(\'Keep all {tx_check_cnt} flagged entries as logged and clear these checks?\');">'
+            f'<button type="submit" class="btn-secondary" style="min-height:40px;font-size:13px;">Keep all {tx_check_cnt} entries &amp; mark resolved</button>'
+            f'</form>'
+            if tx_check_cnt > 0
+            else ""
+        )
+        needs_check_html = f"""
+      <details id="needsCheckSection" class="opt-extras add-toggle" style="margin-top:16px;">
+        <summary><span>{e(ui['needs_review'])} · {open_review_count} open</span>{check_chev}</summary>
+        <div style="margin-top:10px;">{bulk_btn_html}{reviews_section_html}</div>
+      </details>"""
+
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/review")}
     <div class="page-head" style="margin-bottom:10px;">
@@ -754,11 +815,10 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         {render_mini_ring(accounted['percent'], size=40, on_dark=False, show_value=False)}
         <div style="min-width:0;flex:1;">
           <div class="rev-check-title">{e(acct_title)}</div>
-          <div class="rev-check-sub">{e(acct_sub)}</div>
+          <div class="rev-check-sub">{e(acct_sub)}{f' · <a href="#needsCheckSection" class="link-subtle">{open_review_count} to check</a>' if open_review_count > 0 else ''}</div>
         </div>
       </div>
-      {reviews_section_html}
-      <div class="guide-line" style="margin-top:{'16px' if reviews_section_html else '0'};">{e(ui['balances_guide'])}</div>
+      <div class="guide-line">{e(ui['balances_guide'])}</div>
       <form action="/review/balances" method="post">
         <div class="flat-list">{acc_rows}</div>
         <div class="pool-sum">
@@ -767,21 +827,12 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
         </div>
         <button type="submit" class="btn-primary" style="margin-top:10px;">Save balances</button>
       </form>
-      <details class="opt-extras add-toggle" style="margin-top:16px;">
-        <summary><span>Import bank statement (CSV or PDF)</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></summary>
-        <form action="/capture/statement" method="post" enctype="multipart/form-data" style="margin-top:10px;">
-          <label class="drop-label drop-centered" for="rvStmtFile" style="padding:20px 14px;">
-            <span class="drop-title" id="rvStmtFileName">Choose CSV or PDF</span>
-            <span class="drop-sub">HDFC, SBI, ICICI, Axis, Kotak, Slice</span>
-          </label>
-          <input id="rvStmtFile" class="file-hidden" type="file" name="statement" data-file-label="rvStmtFileName" accept=".csv,text/csv,.pdf,application/pdf" required>
-          <button type="submit" class="btn-secondary" style="margin-top:10px;">Import statement</button>
-        </form>
-      </details>
+      {needs_check_html}
     </div>
 
     <div id="pane-insights" class="{_pane('insights')}">
-      <div class="section-head" style="margin-top:0;"><h2 class="section-title">{e(ui['pacing_title'])}</h2><span class="pill ok">{e(pacing['status'])}</span></div>
+      {pattern_card_html}
+      <div class="section-head" style="margin-top:{'16px' if pattern_card_html else '0'};"><h2 class="section-title">{e(ui['pacing_title'])}</h2><span class="pill ok">{e(pacing['status'])}</span></div>
       <div class="pacing-card">
         {render_pacing_svg(pacing)}
         <div class="pacing-legend">
@@ -815,6 +866,11 @@ async def review_page(request: Request, msg: str = "", tab: str = "balances") ->
     )
 
 
+@router.get("/review/balances")
+async def review_balances_redirect() -> RedirectResponse:
+    return RedirectResponse(url="/review?tab=balances", status_code=303)
+
+
 @router.post("/review/balances")
 async def save_review_balances(request: Request) -> RedirectResponse:
     form = await request.form()
@@ -836,9 +892,11 @@ async def save_review_balances(request: Request) -> RedirectResponse:
             acc_id = key[4:]
             paise = parse_inr_to_paise(str(val), allow_negative=True)
             if paise is None:
-                continue
+                return RedirectResponse(url="/review?tab=balances&msg=Enter+valid+balance+amounts", status_code=303)
             submitted.append((acc_id, paise))
             typed_total += paise
+        if not submitted:
+            return RedirectResponse(url="/review?tab=balances&msg=No+accounts+to+update", status_code=303)
 
         gap_paise = typed_total - expected_total
         tracked_delta = expected_total - checked_base_total
@@ -896,7 +954,6 @@ async def add_bill(request: Request, name: str = Form(...), amount: str = Form(.
             """,
             ("bill-" + uuid.uuid4().hex[:8], profile["id"], name.strip()[:80], amt_paise, due_date_iso, _now_iso()),
         )
-        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(url="/plan?tab=recurring&msg=Recurring+added", status_code=303)
 
@@ -931,8 +988,8 @@ async def pay_bill(request: Request, bill_id: str) -> RedirectResponse:
             account_id=None,
             source="bill",
             explicit_kind="bill_payment",
+            linked_bill_id=bill_id,
         )
-        recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     return RedirectResponse(
         url=f"/?msg=saved&undo_tx={res['tx_id']}&logged_amt={format_inr(int(bill['amount_paise']))}",
@@ -1071,7 +1128,7 @@ async def add_goal_route(
 async def fund_goal_route(request: Request, goal_id: str, amount_paise: int = Form(...)) -> RedirectResponse:
     req = max(0, int(amount_paise or 0))
     if req <= 0:
-        return RedirectResponse(url="/review?tab=bills&msg=Nothing+to+allocate", status_code=303)
+        return RedirectResponse(url="/plan?tab=goals&msg=Nothing+to+allocate", status_code=303)
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
@@ -1106,14 +1163,16 @@ async def mark_goal_bought_route(request: Request, goal_id: str) -> RedirectResp
             raise HTTPException(status_code=404, detail="Goal not found")
         saved = int(goal["saved_paise"])
         target = int(goal["target_paise"])
+        cur = conn.execute(
+            "UPDATE goals SET status = 'bought', saved_paise = 0 WHERE id = ? AND profile_id = ? AND status != 'bought'",
+            (goal_id, profile["id"]),
+        )
+        if cur.rowcount == 0:
+            return RedirectResponse(url="/plan?tab=goals&msg=Already+marked+bought", status_code=303)
         # Release the goal's funded portion from Set aside and log the real purchase once.
         conn.execute(
             "UPDATE profiles SET set_aside_paise = MAX(0, set_aside_paise - ?) WHERE id = ?",
             (saved, profile["id"]),
-        )
-        conn.execute(
-            "UPDATE goals SET status = 'bought', saved_paise = 0 WHERE id = ? AND profile_id = ?",
-            (goal_id, profile["id"]),
         )
         record_transaction(
             conn,
@@ -1158,7 +1217,7 @@ async def update_goal_status_route(request: Request, goal_id: str, action: str =
 async def unlock_set_aside_route(request: Request, amount: str = Form(...)) -> RedirectResponse:
     amt = parse_inr_to_paise(amount)
     if not amt or amt <= 0:
-        return RedirectResponse(url="/review?tab=bills&msg=Enter+a+valid+amount+to+unlock", status_code=303)
+        return RedirectResponse(url="/plan?tab=goals&msg=Enter+a+valid+amount+to+unlock", status_code=303)
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:
@@ -1167,7 +1226,7 @@ async def unlock_set_aside_route(request: Request, amount: str = Form(...)) -> R
         unalloc = int(snap["goals_plan"]["unallocated_set_aside_paise"])
         take = min(amt, unalloc)
         if take <= 0:
-            return RedirectResponse(url="/review?tab=bills&msg=No+unallocated+Set+aside+to+unlock", status_code=303)
+            return RedirectResponse(url="/plan?tab=goals&msg=No+unallocated+Set+aside+to+unlock", status_code=303)
         conn.execute(
             "UPDATE profiles SET set_aside_paise = MAX(0, set_aside_paise - ?) WHERE id = ?",
             (take, profile["id"]),
@@ -1243,6 +1302,10 @@ async def create_promise(
         _, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
+        conn.execute(
+            "UPDATE promises SET outcome = 'partial' WHERE profile_id = ? AND outcome = 'active'",
+            (profile["id"],),
+        )
         conn.execute(
             """
             INSERT INTO promises(id, profile_id, week_start_iso, text, outcome, created_at,
@@ -1327,6 +1390,29 @@ async def taper_promise(request: Request, promise_id: str, action: str = Form(..
             )
         conn.commit()
     return RedirectResponse(url="/plan?tab=promises&msg=Promise+updated", status_code=303)
+
+
+@router.post("/review/checks/resolve-all")
+async def resolve_all_checks(request: Request) -> RedirectResponse:
+    with get_conn() as conn:
+        _, profile = get_session_profile(conn, request)
+        if profile is None:
+            return RedirectResponse(url="/onboarding", status_code=303)
+        cur = conn.execute(
+            """
+            UPDATE transactions
+            SET needs_review_reason = NULL, review_ref_id = NULL
+            WHERE profile_id = ? AND needs_review_reason IS NOT NULL
+            """,
+            (profile["id"],),
+        )
+        cleared = int(cur.rowcount or 0)
+        recalculate_today_snapshot(conn, str(profile["id"]))
+        conn.commit()
+    return RedirectResponse(
+        url=f"/review?tab=balances&msg=Cleared+{cleared}+{'check' if cleared == 1 else 'checks'}",
+        status_code=303,
+    )
 
 
 @router.post("/promises/from-leak")

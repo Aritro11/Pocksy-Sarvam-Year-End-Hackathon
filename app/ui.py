@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.i18n import UI_EN, build_lang_options_html, get_lang_spec
 
-ASSET_VER = "20261228z"
+ASSET_VER = "20261229j"
 
 
 def e(val: object) -> str:
@@ -278,7 +278,7 @@ def render_pacing_svg(pacing: dict[str, Any]) -> str:
     mid_x = _xy(mid_day, 0)[0]
 
     return f"""
-    <svg viewBox="0 0 {w} {h}" class="pacing-svg" role="img" aria-label="Actual spending versus even pace">
+    <svg viewBox="0 0 {w} {h}" dir="ltr" style="direction:ltr;" class="pacing-svg" role="img" aria-label="Actual spending versus even pace">
       <defs>
         <linearGradient id="paceArea" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="{grad_stop}" stop-opacity="0.28"/>

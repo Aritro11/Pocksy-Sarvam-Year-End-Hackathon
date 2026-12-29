@@ -81,9 +81,10 @@ BANK_STATEMENT_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "date": {"type": "string", "description": "Transaction date."},
                     "description": {"type": "string", "description": "Narration or merchant description."},
-                    "utr_or_ref": {"type": "string", "description": "12-digit UTR/RRN or reference if shown."},
+                    "utr_or_ref": {"type": "string", "description": "12-digit UTR/RRN (often inside Details/Narration) or reference if shown."},
                     "debit": {"type": "string", "description": "Debit/withdrawal amount in digits or null."},
                     "credit": {"type": "string", "description": "Credit/deposit amount in digits or null."},
+                    "amount": {"type": "string", "description": "Signed transaction amount in digits (e.g. '-3026' for debit, '6000' for credit) when the table uses a single Amount column."},
                     "balance": {"type": "string", "description": "Running balance in digits or null."},
                 },
             },

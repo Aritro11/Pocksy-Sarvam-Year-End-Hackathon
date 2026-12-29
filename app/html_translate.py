@@ -66,13 +66,222 @@ BRAND_TERM_GLOSSARY: dict[str, dict[str, str]] = {
         "Needs check": "जाँच बाक़ी",
         "Play answer": "जवाब सुनें",
         "Home": "होम",
+        "Plan": "योजना",
+        "Speak": "बोलें",
+        "Review": "समीक्षा",
         "Add": "जोड़ें",
+        "Set aside": "बचाएँ",
+        "Bills": "बिल",
+        "Balances": "शेष राशि",
+        "Dues": "बकाया",
+        "Even pace": "समान गति",
+        "Recurring": "आवर्ती",
+        "Type": "टाइप",
+        "Today": "आज",
+        "See all": "सभी देखें",
+        "Demo": "डेमो",
+        "Receipt": "रसीद",
+        "Income": "आय",
+        "Buy?": "खरीदें?",
+        "Transactions": "लेनदेन",
+        "Insights": "अंतर्दृष्टि",
+        "Goals": "लक्ष्य",
+        "Promises": "वादे",
+    },
+    "ur-IN": {
+        "Pip": "پِپ",
+        "Ask Pip": "پِپ سے پوچھیں",
+        "Ask Pip or log a spend": "پِپ سے پوچھیں یا خرچ درج کریں",
+        "Needs check": "جانچ باقی",
+        "Play answer": "جواب سنیں",
+        "Home": "گھر",
+        "Plan": "منصوبہ",
+        "Speak": "بولیں",
+        "Review": "جائزہ",
+        "Add": "شامل کریں",
+        "Set aside": "الگ رکھیں",
+        "Bills": "بلز",
+        "Balances": "بیلنس",
+        "Dues": "بقایا",
+        "Even pace": "یکساں رفتار",
+        "Recurring": "بار بار",
+        "Type": "ٹائپ",
+        "Today": "آج",
+        "See all": "سب دیکھیں",
+        "Demo": "ڈیمو",
+        "Receipt": "رسید",
+        "Income": "آمدنی",
+        "Buy?": "خریدیں؟",
+        "Transactions": "معاملات",
+        "Insights": "بصیرتیں",
+        "Goals": "اہداف",
+        "Promises": "وعدے",
+        "Save balances": "بیلنس محفوظ کریں",
+        "Send": "بھیجیں",
+        "Open menu": "مینو کھولیں",
     },
     "bn-IN": {
         "Pip": "পিপ",
         "Ask Pip": "পিপকে জিজ্ঞাসা করুন",
         "Needs check": "যাচাই বাকি",
         "Play answer": "উত্তর শুনুন",
+        "Home": "হোম",
+        "Plan": "পরিকল্পনা",
+        "Speak": "বলুন",
+        "Review": "পর্যালোচনা",
+        "Set aside": "আলাদা রাখুন",
+        "Bills": "বিল",
+        "Balances": "ব্যালেন্স",
+        "Dues": "বাকি",
+        "Even pace": "সমান গতি",
+        "Recurring": "নিয়মিত",
+        "Type": "টাইপ",
+        "Today": "আজ",
+        "See all": "সব দেখুন",
+        "Demo": "ডেমো",
+        "Receipt": "রসিদ",
+        "Income": "আয়",
+        "Buy?": "কিনবেন?",
+        "Transactions": "লেনদেন",
+        "Insights": "বিশ্লেষণ",
+    },
+    "mr-IN": {
+        "Pip": "पीप",
+        "Home": "होम",
+        "Plan": "योजना",
+        "Speak": "बोला",
+        "Review": "आढावा",
+        "Set aside": "बाजूला ठेवा",
+        "Bills": "बिले",
+        "Balances": "शिल्लक",
+        "Dues": "येणे-देणे",
+        "Even pace": "समान वेग",
+        "Recurring": "नियमित",
+        "Type": "टाइप",
+        "Today": "आज",
+        "See all": "सर्व पहा",
+        "Demo": "डेमो",
+        "Transactions": "व्यवहार",
+        "Insights": "माहिती",
+    },
+    "ta-IN": {
+        "Pip": "பிப்",
+        "Home": "முகப்பு",
+        "Plan": "திட்டம்",
+        "Speak": "பேசவும்",
+        "Review": "ஆய்வு",
+        "Set aside": "ஒதுக்குக",
+        "Bills": "கட்டணம்",
+        "Balances": "இருப்பு",
+        "Dues": "பாக்கி",
+        "Even pace": "சீரான வேகம்",
+        "Recurring": "தொடர்",
+        "Type": "தட்டச்சு",
+        "Today": "இன்று",
+        "See all": "அனைத்தும்",
+        "Demo": "டெமோ",
+        "Receipt": "ரசீது",
+        "Income": "வருவாய்",
+        "Buy?": "வாங்க?",
+        "Transactions": "பதிவுகள்",
+        "Insights": "தகவல்",
+    },
+    "te-IN": {
+        "Pip": "పిప్",
+        "Home": "హోమ్",
+        "Plan": "ప్రణాళిక",
+        "Speak": "మాట్లాడు",
+        "Review": "సమీక్ష",
+        "Set aside": "పక్కన పెట్టు",
+        "Bills": "బిల్లులు",
+        "Balances": "బ్యాలెన్స్",
+        "Dues": "బకాయిలు",
+        "Even pace": "సమాన వేగం",
+        "Recurring": "పునరావృత",
+        "Type": "టైప్",
+        "Today": "ఈరోజు",
+        "See all": "అన్నీ చూడు",
+        "Demo": "డెమో",
+        "Transactions": "లావాదేవీలు",
+        "Insights": "విశ్లేషణ",
+    },
+    "od-IN": {
+        "Pip": "ପିପ୍",
+        "Home": "ହୋମ୍",
+        "Plan": "ଯୋଜନା",
+        "Speak": "କୁହନ୍ତୁ",
+        "Review": "ସମୀକ୍ଷା",
+        "Set aside": "ରଖନ୍ତୁ",
+        "Bills": "ବିଲ୍",
+        "Balances": "ବ୍ୟାଲେନ୍ସ",
+        "Dues": "ବାକି",
+        "Even pace": "ସମାନ ଗତି",
+        "Recurring": "ନିୟମିତ",
+        "Type": "ଟାଇପ୍",
+        "Today": "ଆଜି",
+        "See all": "ସବୁ ଦେଖନ୍ତୁ",
+        "Demo": "ଡେମୋ",
+        "Transactions": "କାରବାର",
+        "Insights": "ବିଶ୍ଳେଷଣ",
+    },
+    "kn-IN": {
+        "Pip": "ಪಿಪ್",
+        "Home": "ಹೋಮ್",
+        "Plan": "ಯೋಜನೆ",
+        "Speak": "ಮಾತನಾಡಿ",
+        "Review": "ವಿಮರ್ಶೆ",
+        "Set aside": "ಬದಿಗಿಡಿ",
+        "Bills": "ಬಿಲ್ಲುಗಳು",
+        "Balances": "ಬ್ಯಾಲೆನ್ಸ್",
+        "Dues": "ಬಾಕಿ",
+        "Even pace": "ಸಮಾನ ವೇಗ",
+        "Recurring": "ನಿಯಮିତ",
+        "Type": "ಟೈಪ್",
+        "Today": "ಇಂದು",
+        "See all": "ಎಲ್ಲ ನೋಡಿ",
+        "Demo": "ಡೆಮೊ",
+        "Transactions": "ವ್ಯವಹಾರ",
+        "Insights": "ಒಳನೋಟ",
+    },
+    "ml-IN": {
+        "Pip": "പിപ്",
+        "Home": "ഹോം",
+        "Plan": "പ്ലാൻ",
+        "Speak": "പറയൂ",
+        "Review": "അവലോകനം",
+        "Set aside": "മാറ്റിവയ്ക്കൂ",
+        "Bills": "ബില്ലുകൾ",
+        "Balances": "ബാലൻസ്",
+        "Dues": "ബാക്കി",
+        "Even pace": "സമാന വേഗം",
+        "Recurring": "പതിവ്",
+        "Type": "ടൈപ്പ്",
+        "Income": "വരുമാനം",
+        "Buy?": "വാങ്ങണോ",
+        "Today": "ഇന്ന്",
+        "See all": "എല്ലാം",
+        "Demo": "ഡെമോ",
+        "Transactions": "ഇടപാട്",
+        "Insights": "അറിവ്",
+    },
+    "pa-IN": {
+        "Pip": "ਪਿਪ",
+        "Home": "ਹੋਮ",
+        "Plan": "ਯੋਜਨਾ",
+        "Speak": "ਬੋਲੋ",
+        "Review": "ਸਮੀਖਿਆ",
+        "Set aside": "ਵੱਖ ਰੱਖੋ",
+        "Bills": "ਬਿੱਲ",
+        "Balances": "ਬੈਲੈਂਸ",
+        "Dues": "ਬਕਾਇਆ",
+        "Even pace": "ਇੱਕੋ ਗਤੀ",
+        "Recurring": "ਨਿਯਮਤ",
+        "Type": "ਟਾਈਪ",
+        "Today": "ਅੱਜ",
+        "See all": "ਸਭ ਵੇਖੋ",
+        "Demo": "ਡੈਮੋ",
+        "Transactions": "ਲੈਣ-ਦੇਣ",
+        "Insights": "ਵੇਰਵੇ",
     },
 }
 
@@ -82,11 +291,68 @@ _TERM_SUBSTITUTIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("पाइप", "पीप"),
         ("नाटक का उत्तर", "जवाब सुनें"),
         ("नाटक", "प्ले"),
+        ("व्यतीत", "खर्च"),
+        ("तेज़ गति", "समान गति"),
+        ("नोट (", "बिल ("),
     ),
     "bn-IN": (
         ("পাইপ", "পিপ"),
         ("নাটক", "প্লে"),
+        ("আজকাল", "আজ"),
     ),
+    "ur-IN": (
+        ("ماحول کو محفوظ کریں", "الگ رکھیں"),
+        ("دوبارہ خرچ کریں", "بار بار"),
+        ("جاँच باقی", "جانچ باقی"),
+    ),
+    "ta-IN": (
+        ("பைதான்", "பிப்"),
+        ("முகப்பு பக்கம்", "முகப்பு"),
+        ("11 நாட்கள் உள்ள", "11 நாட்கள் உள்ளன"),
+    ),
+    "ml-IN": (
+        ("പിച്ചവ", "പിപ്"),
+        ("ആസ്ഥാനം", "ഹോം"),
+        ("വാടക", "ബാക്കി"),
+    ),
+    "te-IN": (
+        ("స్వదేశం", "హోమ్"),
+        ("టైప్ చేసే వ్యక్తి", "టైప్"),
+    ),
+    "od-IN": (
+        ("ପଇଁତିଶ", "ପିପ୍"),
+        ("ବିତାହୋଇଥିବା", "ଖର୍ଚ୍ଚ"),
+        ("ଛାଡ଼ିଦେଇ", "ରଖନ୍ତୁ"),
+    ),
+    "pa-IN": (
+        ("ਵਿਅਰਥ", "ਖਰਚ"),
+        ("ਪਾਈਪ", "ਪਿਪ"),
+    ),
+    "kn-IN": (
+        ("ಪೈಪ್", "ಪಿಪ್"),
+        ("నుండి", "ನಿಂದ"),
+        ("ಋಣಭಾರ", "ಬ್ಯಾಲೆನ್ಸ್"),
+    ),
+}
+
+_DAYS_LEFT_RE = re.compile(r"^(\d+)\s+days?\s+left$", re.IGNORECASE)
+_AMT_SPENT_RE = re.compile(r"^(₹[\d,]+(?:\.\d+)?)\s+spent(?:\s*\((?:showing\s+)?(\d+)\s+of\s+(\d+)\))?$", re.IGNORECASE)
+_SET_ASIDE_Q_RE = re.compile(r"^Set aside\s+(₹[\d,]+(?:\.\d+)?)\?$", re.IGNORECASE)
+_ITEMS_CHECK_RE = re.compile(r"^(\d+)\s+items?\s+need\s+a\s+quick\s+check$", re.IGNORECASE)
+_CHECKINS_RE = re.compile(r"^(\d+)\s+check-ins?\s+since\s+(.+)$", re.IGNORECASE)
+_RUPEE_RUN_RE = re.compile(r"(₹[\d,]+(?:\.\d+)?)")
+
+_DYNA_TPL: dict[str, dict[str, str]] = {
+    "hi-IN": {"days": "{n} दिन शेष", "spent": "{a} खर्च", "spent_of": "{a} खर्च ({x}/{y})", "aside_q": "{a} बचाएँ?", "check": "{n} आइटम जाँच बाक़ी", "ci": "{d} से {n} चेक-इन"},
+    "ur-IN": {"days": "{n} دن باقی", "spent": "{a} خرچ", "spent_of": "{a} خرچ ({x}/{y})", "aside_q": "{a} الگ رکھیں؟", "check": "{n} آئٹم کی جانچ باقی", "ci": "{d} سے {n} چیک ان"},
+    "bn-IN": {"days": "{n} দিন বাকি", "spent": "{a} খরচ", "spent_of": "{a} খরচ ({x}/{y})", "aside_q": "{a} আলাদা রাখুন?", "check": "{n}টি আইটেম যাচাই বাকি", "ci": "{d} থেকে {n} চেক-ইন"},
+    "mr-IN": {"days": "{n} दिवस शिल्लक", "spent": "{a} खर्च", "spent_of": "{a} खर्च ({x}/{y})", "aside_q": "{a} बाजूला ठेवा?", "check": "{n} नोंदी तपासणी बाकी", "ci": "{d} पासून {n} चेक-इन"},
+    "ta-IN": {"days": "{n} நாட்கள் உள்ளன", "spent": "{a} செலவு", "spent_of": "{a} செலவு ({x}/{y})", "aside_q": "{a} ஒதுக்க?", "check": "{n} பதிவுகள் சரிபார்க்க", "ci": "{d} முதல் {n} சரிபார்ப்பு"},
+    "te-IN": {"days": "{n} రోజులు మిగిలి", "spent": "{a} ఖర్చు", "spent_of": "{a} ఖర్చు ({x}/{y})", "aside_q": "{a} పక్కన పెట్టాలా?", "check": "{n} అంశాలు తనిఖీ", "ci": "{d} నుండి {n} చెక్-ఇన్"},
+    "od-IN": {"days": "{n} ଦିନ ବାକି", "spent": "{a} ଖର୍ଚ୍ଚ", "spent_of": "{a} ଖର୍ଚ୍ଚ ({x}/{y})", "aside_q": "{a} ରଖିବେ?", "check": "{n} ଆଇଟମ୍ ଯାଞ୍ଚ ବାକି", "ci": "{d} ରୁ {n} ଚେକ୍-ଇନ୍"},
+    "kn-IN": {"days": "{n} ದಿನ ಬಾಕಿ", "spent": "{a} ಖರ್ಚು", "spent_of": "{a} ಖರ್ಚು ({x}/{y})", "aside_q": "{a} ಬದಿಗಿಡಲಾ?", "check": "{n} ಐಟಂ ಪರಿಶೀಲನೆ", "ci": "{d} ನಿಂದ {n} ಚೆಕ್-ಇನ್"},
+    "ml-IN": {"days": "{n} ദിവസം ബാക്കി", "spent": "{a} ചെലവ്", "spent_of": "{a} ചെലവ് ({x}/{y})", "aside_q": "{a} മാറ്റിവയ്ക്കണോ?", "check": "{n} ഇനങ്ങൾ പരിശോധിക്കണം", "ci": "{d} മുതൽ {n} ചെക്ക്-ഇൻ"},
+    "pa-IN": {"days": "{n} ਦਿਨ ਬਾਕੀ", "spent": "{a} ਖਰਚ", "spent_of": "{a} ਖਰਚ ({x}/{y})", "aside_q": "{a} ਵੱਖ ਰੱਖੀਏ?", "check": "{n} ਆਈਟਮਾਂ ਦੀ ਜਾਂਚ ਬਾਕੀ", "ci": "{d} ਤੋਂ {n} ਚੈੱਕ-ਇਨ"},
 }
 
 
@@ -139,20 +405,41 @@ def _replace_with_cache(
     seen_misses: set[str],
 ) -> str:
     stripped = text.strip()
+    lead = text[: len(text) - len(text.lstrip())]
+    trail = text[len(text.rstrip()) :]
     glossary = BRAND_TERM_GLOSSARY.get(lang_code)
     if glossary and stripped in glossary:
-        lead = text[: len(text) - len(text.lstrip())]
-        trail = text[len(text.rstrip()) :]
         return f"{lead}{glossary[stripped]}{trail}"
+    tpl = _DYNA_TPL.get(lang_code)
+    if tpl:
+        m = _DAYS_LEFT_RE.match(stripped)
+        if m:
+            return f"{lead}{tpl['days'].format(n=m.group(1))}{trail}"
+        m = _AMT_SPENT_RE.match(stripped)
+        if m:
+            if m.group(2) and m.group(3):
+                return f"{lead}{tpl['spent_of'].format(a=m.group(1), x=m.group(2), y=m.group(3))}{trail}"
+            return f"{lead}{tpl['spent'].format(a=m.group(1))}{trail}"
+        m = _SET_ASIDE_Q_RE.match(stripped)
+        if m:
+            return f"{lead}{tpl['aside_q'].format(a=m.group(1))}{trail}"
+        m = _ITEMS_CHECK_RE.match(stripped)
+        if m:
+            return f"{lead}{tpl['check'].format(n=m.group(1))}{trail}"
+        m = _CHECKINS_RE.match(stripped)
+        if m:
+            return f"{lead}{tpl['ci'].format(n=m.group(1), d=m.group(2))}{trail}"
     if not _should_translate(stripped):
         return _apply_term_fixes(text, lang_code)
     h = text_hash(stripped)
     cached = cache.get(h)
     if cached:
-        # Preserve original leading/trailing whitespace verbatim
-        lead = text[: len(text) - len(text.lstrip())]
-        trail = text[len(text.rstrip()) :]
-        return f"{lead}{_apply_term_fixes(cached, lang_code)}{trail}"
+        fixed = _apply_term_fixes(cached, lang_code)
+        # Numeric integrity guard: never let MT alter or drop digits present in source (P2-11).
+        src_nums = re.findall(r"\d+", stripped)
+        if src_nums and any(n not in fixed for n in src_nums):
+            return text
+        return f"{lead}{fixed}{trail}"
     if h not in seen_misses:
         seen_misses.add(h)
         misses.append(stripped)
@@ -237,7 +524,10 @@ class _HtmlTextTranslator(HTMLParser):
         if not self._in_body or self._skip_depth > 0 or self._in_lang_select > 0:
             self.out.append(data)
             return
-        self.out.append(_replace_with_cache(data, self.lang_code, self.cache, self.misses, self.seen_misses))
+        replaced = _replace_with_cache(data, self.lang_code, self.cache, self.misses, self.seen_misses)
+        if self.lang_code == "ur-IN" and "₹" in replaced:
+            replaced = _RUPEE_RUN_RE.sub(r'<span class="bidi-ltr">\1</span>', replaced)
+        self.out.append(replaced)
 
     def handle_entityref(self, name: str) -> None:
         self.out.append(f"&{name};")

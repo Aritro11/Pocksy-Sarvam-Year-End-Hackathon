@@ -59,12 +59,15 @@ def _render_review_banner(accounts: list[Any], review_txs: list[Any]) -> str:
     if total == 0:
         return ""
     noun = "item needs" if total == 1 else "items need"
-    chev = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    ico = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>'
+    chev = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
     return (
-        f'<a href="/review?tab=balances" class="review-banner">'
-        f'<span class="review-banner-dot" aria-hidden="true"></span>'
-        f'<span class="review-banner-text">{total} {noun} a quick check</span>'
-        f'<span class="review-banner-chev">{chev}</span>'
+        f'<a href="/review?tab=balances#needsCheckSection" class="status-row">'
+        f'<span class="status-ico" aria-hidden="true">{ico}</span>'
+        f'<div class="status-row-body">'
+        f'<div class="status-row-title">{total} {noun} a quick check</div>'
+        f'</div>'
+        f'<span class="status-row-chev">{chev}</span>'
         f'</a>'
     )
 
@@ -224,7 +227,7 @@ def _render_date_grouped_activity(
     day_counts_override: dict[str, int] | None = None,
 ) -> str:
     if not txs:
-        return '<div class="empty">No entries yet. Tap Speak or Type above to add one.</div>'
+        return '<div class="empty">No entries yet. Tap Speak below or Type above to add one.</div>'
     acct_lookup = accounts_map or {}
     groups: OrderedDict[str, list[Any]] = OrderedDict()
     for t in txs:
@@ -242,7 +245,7 @@ def _render_date_grouped_activity(
             )
         total_cnt = (day_counts_override or {}).get(dt_iso, len(rows))
         if day_spend > 0 and total_cnt > len(rows):
-            day_total_txt = f"{format_inr(day_spend)} spent ({len(rows)} of {total_cnt})"
+            day_total_txt = f"{format_inr(day_spend)} spent (showing {len(rows)} of {total_cnt})"
         elif day_spend > 0:
             day_total_txt = f"{format_inr(day_spend)} spent"
         else:
@@ -545,6 +548,7 @@ async def home(
         if pe["summary"]:
             promise_sub = str(pe["summary"])
 
+    bal_rem_days = int(profile["balance_check_interval_days"] if "balance_check_interval_days" in profile.keys() and profile["balance_check_interval_days"] else 30)
     proactive = evaluate_proactive_cards(
         snap=snap,
         txs=facts,
@@ -556,6 +560,7 @@ async def home(
         today_date_iso=today_iso(),
         dismissals=dismissals,
         enabled=bool(pip_settings.get("proactive_enabled", True)),
+        balance_check_interval_days=bal_rem_days,
     )
     proactive_html = ""
     if proactive["top"]:
@@ -608,11 +613,12 @@ async def home(
         )
         freq_chips_html = f'<div style="margin-top:10px;"><div class="mono-label" style="margin-bottom:6px;">Quick add</div><div class="chip-row">{c_btns}</div></div>'
     promise_chev = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    ico_promise = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11.2 14.2 15.5 9.8"/></svg>'
     p_status_key = str(pe["status"]) if pe else ""
-    p_dot_cls = "status-dot warn" if p_status_key in {"near", "crossed"} else "status-dot ok"
+    p_ico_cls = "status-ico warn" if p_status_key in {"near", "crossed"} else "status-ico"
     promise_row = (
         f'<a href="/plan?tab=promises" class="status-row">'
-        f'<span class="{p_dot_cls}" aria-hidden="true"></span>'
+        f'<span class="{p_ico_cls}" aria-hidden="true">{ico_promise}</span>'
         f'<div class="status-row-body">'
         f'<div class="status-row-title">{e(promise["text"])}</div>'
         f'<div class="status-row-sub">{e(promise_sub)}</div>'
@@ -620,7 +626,7 @@ async def home(
         f'<span class="status-row-chev">{promise_chev}</span></a>'
         if promise
         else f'<a href="/plan?tab=promises" class="status-row">'
-        f'<span class="status-dot muted" aria-hidden="true"></span>'
+        f'<span class="status-ico" aria-hidden="true">{ico_promise}</span>'
         f'<div class="status-row-body">'
         f'<div class="status-row-title">Set a weekly promise</div>'
         f'<div class="status-row-sub">Track one habit or spending limit</div>'
@@ -713,18 +719,20 @@ async def home(
     sweep_card_html = ""
     if yesterday_leftover:
         amt_s = format_inr(yesterday_leftover["amount_paise"])
-        before_s = format_inr(yesterday_leftover["before_daily_paise"])
-        after_s = format_inr(yesterday_leftover["after_daily_paise"])
+        before_p = int(yesterday_leftover["before_daily_paise"])
+        after_p = int(yesterday_leftover["after_daily_paise"])
+        sweep_sub_txt = f"Unspent · {friendly_date(str(yesterday_leftover['for_date_iso']))}"
+        if abs(before_p - after_p) >= 100:
+            sweep_sub_txt += f" · Daily {format_inr(before_p)} to {format_inr(after_p)}"
         sweep_card_html = f"""
         <div class="sweep-card">
-          <div class="open-row-top">
-            <strong>Set aside {e(amt_s)}?</strong>
-            <span class="micro">Unspent · {e(friendly_date(str(yesterday_leftover['for_date_iso'])))}</span>
+          <div class="sweep-card-body">
+            <div class="sweep-card-title">Set aside {e(amt_s)}?</div>
+            <div class="micro">{e(sweep_sub_txt)}</div>
           </div>
-          <div class="micro" style="margin-bottom:8px;">Your daily number goes from {e(before_s)} to {e(after_s)}.</div>
-          <form action="/goal/sweep" method="post">
+          <form action="/goal/sweep" method="post" class="inline">
             <input type="hidden" name="for_date_iso" value="{e(yesterday_leftover['for_date_iso'])}">
-            <button type="submit" class="btn-chip primary" style="width:100%;">Move {e(amt_s)} to Set aside</button>
+            <button type="submit" class="sweep-card-btn">Set aside</button>
           </form>
         </div>"""
 
@@ -787,24 +795,25 @@ async def home(
         f'<span class="strip-action">Goals</span></a>'
     )
 
+    ico_limit = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
     cap_strip_html = ""
     if snap["cap_active"]:
         cap_zone = str(snap["cap_zone"])
         if cap_zone == "over":
             cap_status = f"{format_inr(abs(int(snap['cap_remaining_paise'])))} over limit"
             cap_cls = "warn"
-            cap_dot = "status-dot warn"
+            cap_ico_cls = "status-ico warn"
         elif cap_zone == "buffer":
             cap_status = f"In buffer · {format_inr(int(snap['cap_buffer_remaining_paise']))} left"
             cap_cls = "warn"
-            cap_dot = "status-dot warn"
+            cap_ico_cls = "status-ico warn"
         else:
             cap_status = "On track"
             cap_cls = "pos"
-            cap_dot = "status-dot ok"
+            cap_ico_cls = "status-ico"
         cap_strip_html = (
             f'<a href="/plan?tab=goals" class="status-row status-row-meter">'
-            f'<span class="{cap_dot}" aria-hidden="true"></span>'
+            f'<span class="{cap_ico_cls}" aria-hidden="true">{ico_limit}</span>'
             f'<div class="status-row-body">'
             f'<div class="status-row-top">'
             f'<span class="status-row-title">Spending limit</span>'
@@ -820,11 +829,11 @@ async def home(
         fl_p = int(snap.get("balance_floor_paise") or 0)
         bal_now = int(snap["spending_balance_paise"])
         cushion = bal_now - fl_p
-        fl_dot = "status-dot warn" if cushion < 0 else "status-dot ok"
+        fl_ico_cls = "status-ico warn" if cushion < 0 else "status-ico"
         fl_txt = f"{format_inr(abs(cushion))} below floor" if cushion < 0 else f"{format_inr(cushion)} above floor"
         cap_strip_html = (
             f'<a href="/review?tab=balances" class="status-row">'
-            f'<span class="{fl_dot}" aria-hidden="true"></span>'
+            f'<span class="{fl_ico_cls}" aria-hidden="true">{ico_limit}</span>'
             f'<div class="status-row-body">'
             f'<div class="status-row-top">'
             f'<span class="status-row-title">Balance floor</span>'
@@ -850,7 +859,7 @@ async def home(
         )
         cap_strip_html = (
             f'<div class="status-row status-row-meter">'
-            f'<span class="status-dot ok" aria-hidden="true"></span>'
+            f'<span class="status-ico" aria-hidden="true">{ico_limit}</span>'
             f'<div class="status-row-body">'
             f'<div class="status-row-top">'
             f'<span class="status-row-title">Set aside this cycle</span>'
@@ -907,7 +916,25 @@ async def home(
     calc_rows_html.append(
         f'<div class="calc-row"><span>÷ {view.days_remaining} {day_word}</span><strong>{e(format_inr(view.opening_allowed_paise))}/day</strong></div>'
     )
-    if active_period in {"weekly", "monthly"}:
+    if snap["cap_active"] and active_period == "monthly":
+        calc_rows_html = [
+            f'<div class="calc-row"><span>Monthly spending limit</span><strong>{e(format_inr(int(snap["cycle_cap_paise"])))}</strong></div>',
+        ]
+        if int(snap["cycle_spent_paise"]) > 0:
+            calc_rows_html.append(
+                f'<div class="calc-row is-deduct"><span>Spent this cycle</span><span class="num">−{e(format_inr(int(snap["cycle_spent_paise"])))}</span></div>'
+            )
+        if snap["committed_bills_paise"] > 0:
+            calc_rows_html.append(
+                f'<div class="calc-row is-deduct"><span>Upcoming bills</span><span class="num">−{e(format_inr(snap["committed_bills_paise"]))}</span></div>'
+            )
+        final_cls = "calc-row is-final is-over" if hero_is_over else "calc-row is-final"
+        final_lbl = "Over this month" if hero_is_over else "Left this month"
+        final_val = f"−{format_inr(abs(hero_rem_paise))}" if hero_is_over else format_inr(hero_rem_paise)
+        calc_rows_html.append(
+            f'<div class="{final_cls}"><span>{final_lbl}</span><strong>{e(final_val)}</strong></div>'
+        )
+    elif active_period in {"weekly", "monthly"}:
         period_lbl = "month" if active_period == "monthly" else "week"
         if hero_spent_paise > 0:
             calc_rows_html.append(
@@ -937,7 +964,7 @@ async def home(
     calc_panel_html = f"""
       <div id="calcSheet" class="calc-sheet" hidden>
         {"".join(calc_rows_html)}
-        <div class="calc-foot-note">{calc_foot_html}{e(inv_note)}</div>
+        <div class="calc-foot-note">{calc_foot_html}{inv_note}</div>
       </div>"""
     chevron_svg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
 
@@ -975,10 +1002,34 @@ async def home(
       </details>"""
 
     top_proactive = proactive["top"]
+    reconcile_card = proactive.get("reconcile_card")
     if top_proactive and int(top_proactive.get("priority") or 99) <= 40:
         contextual_prompt_html = proactive_html
     else:
-        contextual_prompt_html = sweep_card_html or proactive_html
+        contextual_prompt_html = sweep_card_html or (proactive_html if (not reconcile_card or top_proactive != reconcile_card) else "")
+
+    reconcile_notice_html = ""
+    if reconcile_card and not (top_proactive and top_proactive.get("rule_key") == "stale_balance_check" and int(top_proactive.get("priority") or 99) <= 40):
+        rc_ico = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>'
+        reconcile_notice_html = (
+            f'<div class="reconcile-notice" role="status">'
+            f'<div class="reconcile-notice-main">'
+            f'<span class="reconcile-notice-ico" aria-hidden="true">{rc_ico}</span>'
+            f'<div style="min-width:0;flex:1;">'
+            f'<div class="reconcile-notice-title">{e(reconcile_card["title"])}</div>'
+            f'<div class="micro">{e(reconcile_card["body"])}</div>'
+            f'</div>'
+            f'</div>'
+            f'<div class="chip-row" style="margin-top:8px;">'
+            f'<a href="{e(reconcile_card["cta_href"])}" class="btn-chip primary" style="text-decoration:none;">{e(reconcile_card["cta_label"])}</a>'
+            f'<form class="inline" action="/proactive/snooze" method="post">'
+            f'<input type="hidden" name="rule_key" value="stale_balance_check">'
+            f'<input type="hidden" name="entity_id" value="balances">'
+            f'<button type="submit" class="btn-chip">Snooze 7d</button>'
+            f'</form>'
+            f'</div>'
+            f'</div>'
+        )
     review_banner_html = _render_review_banner(accounts, review_txs)
 
     ico_scan = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>'
@@ -1002,17 +1053,38 @@ async def home(
     <nav class="home-util-grid" aria-label="Quick links">
       <a href="/logs" class="home-util-tile"><span class="home-util-ico">{ico_logs}</span><span class="home-util-lbl">Transactions</span></a>
       <a href="/dues" class="home-util-tile"><span class="home-util-ico">{ico_dues}</span><span class="home-util-lbl">Dues</span></a>
-      <a href="/review?tab=balances" class="home-util-tile"><span class="home-util-ico">{ico_acct}</span><span class="home-util-lbl">Accounts</span></a>
+      <a href="/review?tab=balances" class="home-util-tile"><span class="home-util-ico">{ico_acct}</span><span class="home-util-lbl">Balances</span></a>
       <a href="/review?tab=insights" class="home-util-tile"><span class="home-util-ico">{ico_ins}</span><span class="home-util-lbl">Insights</span></a>
     </nav>"""
 
-    status_sheet_html = f'<section class="home-status-sheet" aria-label="Progress">{cap_strip_html}{promise_row}</section>'
+    status_sheet_html = f'<section class="home-status-sheet" aria-label="Progress">{cap_strip_html}{promise_row}{review_banner_html}</section>'
 
     how_btn_html = f'<button type="button" id="calcToggleBtn" class="calc-toggle-link" aria-expanded="false" aria-controls="calcSheet"><span>How this works</span>{chevron_svg}</button>'
+    first_step_html = ""
+    if not recent_txs and not bool(profile["is_demo"]):
+        first_step_html = (
+            '<div class="sweep-card" style="margin-top:10px;">'
+            '<div class="sweep-card-body">'
+            '<div class="sweep-card-title">Log your first spend</div>'
+            '<div class="micro">Try typing "₹40 chai" or importing a bank statement.</div>'
+            '</div>'
+            '<a href="/capture?tab=type" class="sweep-card-btn" style="text-decoration:none;">Add entry</a>'
+            '</div>'
+        )
+
+    urdu_brief_txt = ""
+    if not spec.bulbul_supported:
+        try:
+            with get_conn() as ur_conn:
+                urdu_brief_txt = await translate_and_cache(ur_conn, brief_en, target_lang=lang, source_lang="en-IN", has_key=sarvam_configured())
+        except Exception:  # noqa: BLE001
+            urdu_brief_txt = brief_en
+
     body = f"""
     {topbar(user_avatar_link(str(profile['user_name'])), display_lang=lang, next_url="/")}
     {notice}
     {overdue_banner}
+    {first_step_html}
 
     <section>
       {render_allowance_ruler(
@@ -1039,8 +1111,8 @@ async def home(
     {quick_pills_html}
 
     {status_sheet_html}
-    {review_banner_html}
     {contextual_prompt_html}
+    {reconcile_notice_html}
     {due_waits_html}
 
     <section style="margin-top:8px;">
@@ -1050,7 +1122,7 @@ async def home(
       </div>
       {_render_date_grouped_activity(recent_txs, accounts_map, day_totals_map, day_counts_map)}
     </section>
-    {f'<div class="group-card pad" style="margin-top:14px;font-size:12.5px;color:var(--tx-2);">{e(brief_en)}</div>' if not spec.bulbul_supported else ''}
+    {f'<div class="group-card pad" style="margin-top:14px;font-size:12.5px;color:var(--tx-2);">{e(urdu_brief_txt or brief_en)}</div>' if not spec.bulbul_supported else ''}
     """
     return render_page(
         "Pocksy",
@@ -1269,12 +1341,27 @@ async def undo_transaction(request: Request, tx_id: str) -> RedirectResponse:
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         placeholders = ",".join("?" for _ in ids)
+        linked_rows = conn.execute(
+            f"SELECT linked_bill_id, linked_buy_decision_id FROM transactions WHERE profile_id = ? AND id IN ({placeholders})",
+            (profile["id"], *ids),
+        ).fetchall()
         cur = conn.execute(
             f"DELETE FROM transactions WHERE profile_id = ? AND id IN ({placeholders})",
             (profile["id"], *ids),
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Transaction not found")
+        for lr in linked_rows:
+            if lr["linked_bill_id"]:
+                conn.execute(
+                    "UPDATE recurring_bills SET is_paid = 0 WHERE id = ? AND profile_id = ?",
+                    (lr["linked_bill_id"], profile["id"]),
+                )
+            if lr["linked_buy_decision_id"]:
+                conn.execute(
+                    "UPDATE buy_decisions SET decision = 'wait' WHERE id = ? AND profile_id = ?",
+                    (lr["linked_buy_decision_id"], profile["id"]),
+                )
         recalculate_today_snapshot(conn, str(profile["id"]))
         conn.commit()
     flag = "undone_multi" if cur.rowcount > 1 else "undone"

@@ -407,6 +407,21 @@ def init_db(db_path: Path | None = None) -> None:
                 FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_dues_profile_status ON dues(profile_id, status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS statement_import_jobs (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                status TEXT NOT NULL,
+                stage_label TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_stmt_jobs_profile ON statement_import_jobs(profile_id, created_at DESC);
             """
         )
         # Non-destructive schema upgrades for existing local DBs
@@ -417,6 +432,8 @@ def init_db(db_path: Path | None = None) -> None:
         _add_column_if_missing(conn, "transactions", "tx_time_hhmm", "TEXT")
         _add_column_if_missing(conn, "transactions", "confidence_json", "TEXT")
         _add_column_if_missing(conn, "transactions", "source_lang", "TEXT")
+        _add_column_if_missing(conn, "transactions", "linked_bill_id", "TEXT")
+        _add_column_if_missing(conn, "transactions", "linked_buy_decision_id", "TEXT")
         _add_column_if_missing(conn, "profiles", "last_check_gap_paise", "INTEGER")
         _add_column_if_missing(conn, "profiles", "last_check_tracked_delta_paise", "INTEGER")
         _add_column_if_missing(conn, "profiles", "last_check_actual_delta_paise", "INTEGER")
@@ -446,6 +463,8 @@ def init_db(db_path: Path | None = None) -> None:
         # MVP enhancements: balance floor saving style, budget period view, 5-star worth-it + notes, pause/resume recurring
         _add_column_if_missing(conn, "profiles", "balance_floor_paise", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "profiles", "budget_period", "TEXT NOT NULL DEFAULT 'daily'")
+        _add_column_if_missing(conn, "profiles", "balance_check_interval_days", "INTEGER NOT NULL DEFAULT 30")
+        _add_column_if_missing(conn, "agent_messages", "suggestions_json", "TEXT NOT NULL DEFAULT '[]'")
         _add_column_if_missing(conn, "transactions", "worth_it_rating", "INTEGER")
         _add_column_if_missing(conn, "transactions", "worth_it_note", "TEXT")
         _add_column_if_missing(conn, "recurring_bills", "is_active", "INTEGER NOT NULL DEFAULT 1")
@@ -673,6 +692,8 @@ def record_transaction(
     confidence_json: str | None = None,
     source_lang: str | None = None,
     extra_review_reason: str | None = None,
+    linked_bill_id: str | None = None,
+    linked_buy_decision_id: str | None = None,
 ) -> dict[str, Any]:
     """Insert a transaction applying UTR-only auto-dedupe, self-transfer matching, and review prompts."""
     profile_id = str(profile["id"])
@@ -759,8 +780,8 @@ def record_transaction(
         INSERT INTO transactions
         (id, profile_id, date_iso, amount_paise, direction, kind, payee, category, utr,
          account_id, source, worth_it, needs_review_reason, review_ref_id, raw_note, receipt_file_path,
-         tx_time_hhmm, confidence_json, source_lang, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+         tx_time_hhmm, confidence_json, source_lang, linked_bill_id, linked_buy_decision_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             tx_id,
@@ -781,6 +802,8 @@ def record_transaction(
             tx_time_hhmm,
             confidence_json,
             source_lang,
+            linked_bill_id,
+            linked_buy_decision_id,
             _now_iso(),
         ),
     )
@@ -1179,6 +1202,19 @@ def get_or_lock_today_snapshot(conn: sqlite3.Connection, profile: sqlite3.Row) -
         pool_end_paise=view.pool_paise,
         days_remaining=view.days_remaining,
     )
+    # Align Hero monthly view with cycle spending limit when spend_cap is active (D-02 Option A).
+    if cap_active and budget_period == "monthly" and cap_remaining_paise is not None:
+        effective_rem = min(cash_pool, cap_remaining_paise)
+        effective_open = min(cycle_cap_paise, cash_pool + cap_committed_total)
+        is_over_cap = effective_rem < 0
+        period_view = {
+            **period_view,
+            "opening_paise": effective_open,
+            "spent_paise": cap_committed_total,
+            "remaining_paise": effective_rem,
+            "is_over": is_over_cap,
+            "kicker": "Over this month" if is_over_cap else "Safe this month",
+        }
 
     # Runway calculation (most useful for irregular, also exposed cleanly to Coach/Ask tools)
     burn_basis = (cycle_cap_paise // max(1, cycle_days)) if cap_active else opening
@@ -1341,7 +1377,13 @@ def get_week_start_iso(d: date | None = None) -> str:
 
 
 def get_yesterday_leftover(conn: sqlite3.Connection, profile: sqlite3.Row, snap: dict[str, Any]) -> dict[str, Any] | None:
-    """Offer yesterday's finished-day leftover ONLY if a locked snapshot exists and hasn't been swept."""
+    """Offer yesterday's finished-day leftover ONLY if a locked snapshot exists, hasn't been swept, and user is not over budget."""
+    view = snap["view"]
+    pview = snap.get("period_view") or {}
+    if view.is_over or int(view.pool_paise) <= 0 or bool(pview.get("is_over")):
+        return None
+    if snap.get("cap_active") and snap.get("cap_remaining_paise") is not None and int(snap["cap_remaining_paise"]) <= 0:
+        return None
     profile_id = str(profile["id"])
     yesterday = (date.today() - timedelta(days=1)).isoformat()
     already = conn.execute(

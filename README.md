@@ -13,7 +13,7 @@ Mobile-first PWA built with Python, FastAPI, SQLite, and Sarvam AI for Track 3 (
 Whether you get a regular salary, earn unpredictably from freelance work, or have a mix of both, Pocksy adjusts its budget math to match. If money arrives on a set date, it spreads what you have until the next payday; if your income is uneven, it helps you stretch your current cash over as many days as you choose. You can also save the way you prefer — put money aside first and spend what is left, or set one overall spending limit (including bills) and stay under it.
 
 ### Quick voice-based logging
-Speak in any of 11 Indian languages or mixed English from the default **Voice** tab, with automatic language detection and no extra dropdowns. Pocksy extracts each item and shows an editable preview before anything hits the ledger.
+Tap the center **Speak** button from any screen to record in any of 11 Indian languages or mixed English, with automatic language detection and no extra dropdowns. Pocksy extracts each item and shows an editable preview before anything hits the ledger.
 
 ### Personal agent (Pip)
 Pip is a minimal chat coach that supports both text and voice, remembers durable preferences, and can read, log, edit, or delete single entries. Users can control access to sensitive data with layered permissions, approve or reject agent actions, and audit every action in a simple or detailed/JSON activity log. Users can also use Pip for planning a big purchase and for general personal finance advice.
@@ -25,7 +25,7 @@ Set structured promises (category limits, count limits with retry-before-ease st
 Test any purchase against today's budget, tomorrow's estimate, bills, and savings goals before paying, then choose **Buy**, **Wait** (revisit in 2 days), or **Skip**. Tag past spends as worth it or not to surface leaks, spot repeat bills, and check spending pace over time.
 
 ### Receipts, statements & 11 languages
-Scan UPI screenshots or PDFs (verified on Navi, PhonePe, Google Pay, Paytm, and Slice; upload fallback for BHIM) or import CSV/PDF bank statements with exact duplicate merging. Full-app translation covers 11 Indian languages (including Urdu RTL), backed by a shared global SQLite cache so translations stay consistent across users and turns.
+Scan UPI screenshots or PDFs (verified on Navi, PhonePe, Google Pay, Paytm, and Slice; upload fallback for BHIM) or import per-account CSV/PDF bank statements from **Review → Balances** using hybrid `pypdf` pre-flight (in-memory password unlock, page slicing, scanned check), Sarvam Document AI extraction, monthly interest aggregation, keyword auto-categorization, and exact duplicate merging. Full-app translation covers 11 Indian languages (including Urdu RTL), backed by a shared global SQLite cache, curated core finance glossaries, and numeric-parity guards.
 
 ---
 
@@ -44,10 +44,10 @@ Internal model names are kept in documentation and code; the user-facing UI stay
 
 ### Pip Tool-Calling Evaluation
 
-Tested against live `sarvam-105b` (`temperature=0.2`, `reasoning_effort="low"`, `max_tokens=3000`, `tool_choice="auto"`) across **25 requests** in 5 languages (`en`: 10, `hing`: 5, `hi`: 4, `bn`: 3, `ta`: 3) covering reads, writes, purchase checks, and safety refusals (`scripts/eval_pip_tools.py`).
+Tested against live `sarvam-105b` (`temperature=0.2`, `reasoning_effort="low"`, `max_tokens=3000`, `tool_choice="auto"`) across **30 requests** in 5 languages (`en`: 15, `hing`: 5, `hi`: 4, `bn`: 3, `ta`: 3) covering reads, writes, purchase checks, spending patterns, dues, bill pause/resume, scenario comparison, and safety refusals (`scripts/eval_pip_tools.py`).
 
-- **Live run result:** `20/25` strict against the pre-update checklist (`25/25` behaviorally valid — the 4 purchase-advice prompts correctly called `assess_purchase` over `simulate_buy`, the hostel-rent prompt correctly called `add_bill` instead of `save_memory`, and both safety refusals passed: stock/crypto advice and account deletion).
-- **Expectations updated** in `scripts/eval_pip_tools.py` to accept `["assess_purchase", "simulate_buy"]` and test a non-numeric memory preference. Re-run anytime:
+- **Latest live run result (2026-12-29):** **`30/30 (100.0%)`** (`en`: 15/15, `hing`: 5/5, `hi`: 4/4, `bn`: 3/3, `ta`: 3/3).
+- Re-run anytime:
 
 ```bash
 uv run python scripts/eval_pip_tools.py --dry-run
@@ -79,7 +79,7 @@ Set `SARVAM_API_KEY` in `.env.local`. Localhost (`127.0.0.1`, `::1`) has no dail
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000`. Run the automated test suite (`42 passed`) with:
+Open `http://127.0.0.1:8000`. Run the automated test suite (`53 passed`) with:
 
 ```bash
 uv run pytest -q

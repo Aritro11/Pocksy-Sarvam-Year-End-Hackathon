@@ -144,7 +144,10 @@ def back_topbar(
     chev = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>'
     return f"""
     <header class="topbar">
-      <a href="{e(back_href)}" class="topbar-back" aria-label="{e(back_label)}">{chev}<span>{e(back_label)}</span></a>
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <a href="{e(back_href)}" class="topbar-back" aria-label="{e(back_label)}">{chev}<span>{e(back_label)}</span></a>
+        <span class="demo-chip">Demo</span>
+      </div>
       <div class="topbar-right">
         {render_lang_picker(display_lang, next_url)}
         {right_html}

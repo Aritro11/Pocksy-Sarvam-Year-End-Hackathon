@@ -33,7 +33,8 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
 
     onb = c.get("/onboarding")
     assert onb.status_code == 200 and "Try live demo" in onb.text
-    assert "Spend smarter, save more" in onb.text
+    assert "Your everyday money in one pocket." in onb.text
+    assert "Save first, keep money promises" in onb.text
     assert "zero AI" not in onb.text
 
     # Start Live Demo
@@ -96,12 +97,17 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     rev_after_bill = c.get("/plan?tab=recurring")
     assert "Hostel mess" in rev_after_bill.text
 
-    # Mid-day confirmed inflow updates tomorrow preview while keeping today's recalculated fixed target locked
+    # Under P2-01 (Option A), adding a bill keeps today's morning-locked limit at ₹500 and lowers tomorrow's preview
     before_home = c.get("/").text
     m_fixed_before = re.search(r"<strong>₹([\d,]+(?:\.\d+)?)/day</strong>", before_home)
     assert m_fixed_before is not None
     fixed_after_bill = m_fixed_before.group(1)
-    assert float(fixed_after_bill.replace(",", "")) < 500
+    assert float(fixed_after_bill.replace(",", "")) == 500
+    with db_module.get_conn() as conn:
+        dp = conn.execute("SELECT * FROM profiles WHERE is_demo = 1 LIMIT 1").fetchone()
+        snap_after_bill = db_module.get_or_lock_today_snapshot(conn, dp)
+        assert snap_after_bill["view"].opening_allowed_paise == 50000
+        assert snap_after_bill["view"].tomorrow_preview_paise < 52600
     with db_module.get_conn() as conn:
         tmrw_before = int(db_module.get_or_lock_today_snapshot(conn, _client_profile(c))["view"].tomorrow_preview_paise)
     inc = c.post("/capture/income", data={"amount": "1000", "set_aside_add": "0", "source_label": "Refund"})
@@ -143,7 +149,7 @@ def test_full_demo_and_core_flows(tmp_path: Path, monkeypatch) -> None:
     assert cap.status_code == 200 and "Try demo receipt" in cap.text
     assert 'id="pane-type" class="pane active"' in cap.text
     assert 'id="voiceSheetLayer"' in cap.text
-    assert "Import bank statement" in c.get("/review?tab=balances").text
+    assert "Import statement" in c.get("/review?tab=balances").text
     assert "Pending invoices" in cap.text
     for model_tok in ("Saaras v4", "Sarvam 105B", "Document AI", "Mayura Translate", "Bulbul v4", "Prism"):
         assert model_tok not in cap.text
@@ -531,7 +537,7 @@ def test_goal_sweep_buy_decisions_and_same_purchase_merge(tmp_path: Path, monkey
     assert "₹3,500 of ₹20,000" in home
     assert "white-space:nowrap;\">by " in home
     assert "Set aside ₹260?" in home
-    assert "Your daily number goes from ₹526 to ₹500." in home
+    assert "Daily ₹526 to ₹500" in home
 
     # Sweep yesterday's ₹260 -> increases Set aside to ₹3,760 and records row; cannot apply twice
     sw = c.post("/goal/sweep", data={"for_date_iso": (date.today() - timedelta(days=1)).isoformat()})
@@ -1900,7 +1906,7 @@ def test_mvp_plan_floor_period_stars_and_proactive_pip(tmp_path: Path, monkeypat
         out = pip_mod.trigger_proactive_sweep_goal_suggestion(conn, _client_profile(c), swept_paise=50000)
         assert out is not None and out["alloc_paise"] == 50000
         act = conn.execute("SELECT action_type, summary_text FROM agent_pending_actions WHERE id = ?", (out["action_id"],)).fetchone()
-        assert act["action_type"] == "fund_goal" and "Laptop" in str(act["summary_text"])
+        assert act["action_type"] == "allocate_goal_funds" and "Laptop" in str(act["summary_text"])
 
     # 5) Proactive Pip: promise near/crossed heads-up
     c.post("/promises", data={"text": "Food under ₹500", "rule_type": "category_cap", "category": "Food", "limit": "500", "period": "week"})
@@ -2039,8 +2045,7 @@ def test_pip_context_window_and_length_fallback(tmp_path: Path, monkeypatch) -> 
     # Mock finish_reason='length' with empty content -> graceful fallback
     async def _fake_len(messages, tools=None, tool_choice="auto", temperature=0.2, reasoning_effort="low", max_tokens=None):
         assert temperature == 0.2
-        assert reasoning_effort == "low"
-        assert max_tokens == 3000
+        assert (reasoning_effort, max_tokens) in {("low", 4500), (None, 1000)}
         return {"ok": True, "data": {"choices": [{"finish_reason": "length", "message": {"content": ""}}]}}
 
     monkeypatch.setattr(pip_mod, "chat_with_tools_105b", _fake_len)
@@ -2467,3 +2472,557 @@ def test_security_hardening_fixes(tmp_path: Path, monkeypatch) -> None:
     lang_res = c.post("/language", data={"lang": "en-IN", "next": "/\\evil.example"})
     assert lang_res.status_code == 303
     assert lang_res.headers["location"] == "/"
+
+
+def test_per_account_statement_import_and_balance_reminder(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post("/demo/start")
+    prof = _client_profile(c)
+    assert prof is not None
+
+    with db_module.get_conn() as conn:
+        acct = conn.execute(
+            "SELECT id, display_name FROM accounts WHERE profile_id = ? AND account_type = 'spending' ORDER BY display_name LIMIT 1",
+            (prof["id"],),
+        ).fetchone()
+        assert acct is not None
+        acc_id = str(acct["id"])
+
+    # 1) Settings exposes Balance check reminder with 7/15/30/90 and NO Off option
+    st_html = c.get("/settings").text
+    assert 'name="balance_check_interval_days"' in st_html
+    assert "Every 7 days" in st_html
+    assert "Every 15 days" in st_html
+    assert "Every 30 days" in st_html
+    assert "Every 3 months" in st_html
+
+    # Update reminder interval to 7 days
+    c.post(
+        "/settings/profile",
+        data={
+            "user_name": str(prof["user_name"]),
+            "main_problem": str(prof["main_problem"]),
+            "resolution_text": str(prof["resolution_text"]),
+            "next_inflow_date": str(prof["next_inflow_date"]),
+            "balance_check_interval_days": "7",
+        },
+    )
+    # Age account balance check by 10 days -> Home renders reconcile-notice & Review marks Overdue
+    old_ts = (date.today() - timedelta(days=10)).isoformat() + "T08:00:00+00:00"
+    with db_module.get_conn() as conn:
+        conn.execute(
+            "UPDATE accounts SET balance_checked_at = ? WHERE id = ? AND profile_id = ?",
+            (old_ts, acc_id, prof["id"]),
+        )
+        conn.execute(
+            "UPDATE profiles SET last_balance_checked_at = ? WHERE id = ?",
+            (old_ts, prof["id"]),
+        )
+        conn.commit()
+    home_html = c.get("/").text
+    assert "reconcile-notice" in home_html
+    assert "Balances checked" in home_html
+    assert 'class="home-util-lbl">Balances</span>' in home_html
+
+    # 2) Review -> Balances shows per-account Import statement link & Overdue marker, and removes generic bottom dropzone
+    rev_html = c.get("/review?tab=balances").text
+    assert f"/review/balances/{acc_id}/import" in rev_html
+    assert "Overdue" in rev_html
+    assert "Import bank statement (CSV or PDF)" not in rev_html
+    assert 'action="/review/checks/resolve-all"' in rev_html
+
+    # Bulk resolve clears flagged transactions for this profile
+    res_all = c.post("/review/checks/resolve-all", follow_redirects=False)
+    assert res_all.status_code == 303
+    assert "Cleared+" in res_all.headers["location"]
+    with db_module.get_conn() as conn:
+        rem_checks = conn.execute(
+            "SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND needs_review_reason IS NOT NULL",
+            (prof["id"],),
+        ).fetchone()["c"]
+        assert int(rem_checks) == 0
+
+    # 3) Per-account CSV import flow with Slice dates + daily interest aggregation (Option A)
+    imp_page = c.get(f"/review/balances/{acc_id}/import")
+    assert imp_page.status_code == 200
+    assert str(acct["display_name"]) in imp_page.text
+
+    csv_body = (
+        "DATE,DETAILS,REF NO.,AMOUNT\n"
+        "05 Dec '26,UPI-Credit-633933215173-ARITRO HALDER-SBIN0010091,20261205972324501,6000\n"
+        "06 Dec '26,Interest Cr. for 05-Dec-2026,20261206102108401,0.99\n"
+        "07 Dec '26,Interest Cr. for 06-Dec-2026,20261207100405901,0.99\n"
+        "17 Dec '26,UPI-Debit-986569011433-Amazon Pay on Delivery-RATN000RAPL,20261217787486601,-3026\n"
+    ).encode("utf-8")
+
+    start_res = c.post(
+        f"/review/balances/{acc_id}/import/start",
+        files={"statement": ("slice.csv", csv_body, "text/csv")},
+        follow_redirects=False,
+    )
+    assert start_res.status_code == 303
+    job_url = start_res.headers["location"]
+    assert job_url.startswith(f"/review/balances/{acc_id}/import/")
+
+    prev_html = c.get(job_url).text
+    assert "Interest earned (Dec 2026)" in prev_html
+    assert "2 days combined" in prev_html
+    assert "Amazon Pay on Delivery" in prev_html
+    assert "₹1.98" in prev_html
+
+    # Commit all 3 preview rows (6000 credit, 3026 debit, 1.98 aggregated interest)
+    commit_res = c.post(
+        f"{job_url}/commit",
+        data={"sel_0": "1", "sel_1": "1", "sel_2": "1"},
+        follow_redirects=False,
+    )
+    assert commit_res.status_code == 303
+    assert "Imported+3+new" in commit_res.headers["location"]
+
+    with db_module.get_conn() as conn:
+        int_tx = conn.execute(
+            "SELECT account_id, amount_paise, category, direction, date_iso FROM transactions WHERE profile_id = ? AND payee = 'Interest earned (Dec 2026)'",
+            (prof["id"],),
+        ).fetchone()
+        assert int_tx is not None
+        assert str(int_tx["account_id"]) == acc_id
+        assert int(int_tx["amount_paise"]) == 198
+        assert str(int_tx["category"]) == "Income"
+        assert str(int_tx["direction"]) == "credit"
+
+        amz_tx = conn.execute(
+            "SELECT account_id, amount_paise, date_iso FROM transactions WHERE profile_id = ? AND payee = 'Amazon Pay on Delivery'",
+            (prof["id"],),
+        ).fetchone()
+        assert amz_tx is not None
+        assert str(amz_tx["account_id"]) == acc_id
+        assert int(amz_tx["amount_paise"]) == 302600
+        assert str(amz_tx["date_iso"]) == "2026-12-17"
+
+
+def test_pip_tier1_tier2_tier3_tools_and_ux(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from unittest.mock import AsyncMock
+    import app.pip_agent as pip_mod
+
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post("/demo/start")
+    prof = _client_profile(c)
+    assert prof is not None
+    pid = str(prof["id"])
+
+    with db_module.get_conn() as conn:
+        # 1) Tool surface: simulate_buy merged into assess_purchase; new tools visible
+        tool_names = {t["function"]["name"] for t in pip_mod.ALL_PIP_TOOLS}
+        assert "simulate_buy" not in tool_names
+        assert "assess_purchase" in tool_names
+        for expected_t in (
+            "analyze_spending_patterns",
+            "get_accounts_and_dues",
+            "compare_scenarios",
+            "rate_transaction",
+            "manage_due",
+            "pause_or_resume_bill",
+            "rebalance_month",
+        ):
+            assert expected_t in tool_names
+
+        # 2) Tier 1 bug fix: analyze_spending_patterns & query_transactions real total_matched_count
+        pat = pip_mod.execute_read_tool(conn, prof, "analyze_spending_patterns", {"days": 30})
+        assert "total_expense" in pat and "top_spends" in pat and "highlights" in pat
+        qt = pip_mod.execute_read_tool(conn, prof, "query_transactions", {"days": 30, "limit": 2})
+        assert qt["returned_count"] <= 2 and qt["total_matched_count"] >= qt["returned_count"]
+
+        # 3) Tier 1 bug fix: sweep proactive suggestion uses 'allocate_goal_funds' (not 'fund_goal')
+        # Bump set_aside by ₹500 to simulate a fresh sweep above the demo's pre-allocated ₹3,500 cushion goal (D-05).
+        conn.execute("UPDATE profiles SET set_aside_paise = set_aside_paise + 50000 WHERE id = ?", (pid,))
+        conn.execute(
+            "INSERT INTO goals(id, profile_id, name, kind, priority, target_paise, saved_paise, status, created_at) VALUES ('g-swp', ?, 'Laptop', 'save_goal', 'must', 500000, 0, 'active', ?)",
+            (pid, db_module._now_iso()),
+        )
+        conn.commit()
+        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
+        swp = pip_mod.trigger_proactive_sweep_goal_suggestion(conn, prof, swept_paise=50000)
+        assert swp is not None
+        act_row = conn.execute("SELECT action_type FROM agent_pending_actions WHERE id = ?", (swp["action_id"],)).fetchone()
+        assert str(act_row["action_type"]) == "allocate_goal_funds"
+
+        # 4) Tier 2 write tools: manage_due, rate_transaction, pause_or_resume_bill, rebalance_month, log_transaction with account_name
+        d_res = pip_mod.execute_write_action(conn, prof, "manage_due", {"mode": "create", "person_name": "Rohan", "amount_inr": "500", "direction": "lent", "note": "Dinner"})
+        assert d_res["ok"] is True
+        ad = pip_mod.execute_read_tool(conn, prof, "get_accounts_and_dues", {})
+        assert ad["dues_owed_to_user"] == "₹500"
+        d_set = pip_mod.execute_write_action(conn, prof, "manage_due", {"mode": "settle", "person_name": "Rohan", "amount_inr": "200"})
+        assert d_set["ok"] is True and "₹300 remaining" in d_set["summary"]
+
+        tx_id = str(conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND kind = 'expense' LIMIT 1", (pid,)).fetchone()["id"])
+        rt_res = pip_mod.execute_write_action(conn, prof, "rate_transaction", {"tx_id": tx_id, "rating": 2, "note": "Impulse"})
+        assert rt_res["ok"] is True
+        tx_after = conn.execute("SELECT worth_it_rating, worth_it_note FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        assert int(tx_after["worth_it_rating"]) == 2 and str(tx_after["worth_it_note"]) == "Impulse"
+
+        bill_id = str(conn.execute("SELECT id FROM recurring_bills WHERE profile_id = ? LIMIT 1", (pid,)).fetchone()["id"])
+        pb = pip_mod.execute_write_action(conn, prof, "pause_or_resume_bill", {"bill_id": bill_id, "active": False})
+        assert pb["ok"] is True
+        bills_read = pip_mod.execute_read_tool(conn, prof, "get_bills_and_recurring", {})
+        assert any(b["bill_id"] == bill_id for b in bills_read["paused_bills"])
+        assert all(b["bill_id"] != bill_id for b in bills_read["unpaid_bills"])
+
+        rb = pip_mod.execute_write_action(conn, prof, "rebalance_month", {"amount_inr": "1000", "direction": "borrow", "note": "Wedding"})
+        assert rb["ok"] is True
+        pa_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM period_adjustments WHERE profile_id = ?", (pid,)).fetchone()["c"])
+        assert pa_cnt == 2
+
+        cs = pip_mod.execute_read_tool(conn, prof, "compare_scenarios", {"amount_inr": "3000", "wait_days": 14, "daily_trim_inr": "150"})
+        assert len(cs["scenarios"]) == 3 and cs["scenarios"][2]["remaining_gap"] == "₹900"
+
+        # Bulk categorize_payee updates multiple matching 'Other' entries in one action
+        for _ in range(2):
+            db_module.record_transaction(conn, prof, date_iso=db_module.today_iso(), amount_paise=5000, direction="debit", payee="SAMANWA Y", category="Other", source="statement")
+        cp = pip_mod.execute_write_action(conn, prof, "categorize_payee", {"payee_query": "SAMANWA Y", "category": "Food"})
+        assert cp["ok"] is True and cp["updated_count"] == 2
+        assert "NEVER mention the word 'untrusted'" in pip_mod._build_system_prompt(conn, prof, db_module.get_agent_settings(conn, pid), display_lang="en-IN")
+
+        # 5) Tier 3 dynamic SUGGESTIONS extraction & rendering
+        fake_resp = {
+            "ok": True,
+            "data": {
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": 'Your weekends run higher than weekdays.\nSUGGESTIONS: ["Compare vs last month", "Set weekend cap"]',
+                        "tool_calls": [],
+                    },
+                }]
+            },
+        }
+        monkeypatch.setattr(pip_mod, "chat_with_tools_105b", AsyncMock(return_value=fake_resp))
+        import asyncio
+        turn = asyncio.run(pip_mod.run_pip_turn(conn, prof, "Any spending pattern?"))
+        assert turn["ok"] is True
+        assert "SUGGESTIONS:" not in turn["answer"]
+        assert turn["suggestions"] == ["Compare vs last month", "Set weekend cap"]
+
+    ask_html = c.get("/ask").text
+    assert "Compare vs last month" in ask_html
+    assert "Set weekend cap" in ask_html
+    assert "SUGGESTIONS:" not in ask_html
+
+    # 6) Review -> Insights surfaces shared deterministic pattern highlights
+    rev_html = c.get("/review?tab=insights").text
+    assert "Patterns (30 days)" in rev_html
+
+
+def test_batch1_remediation_guards(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+    import math
+    from app.domain import parse_inr_to_paise
+    import app.pip_agent as pip_mod
+
+    # D-03: non-finite values rejected cleanly (no InvalidOperation / 500)
+    assert parse_inr_to_paise("NaN") is None
+    assert parse_inr_to_paise("inf") is None
+    assert parse_inr_to_paise("-inf", allow_negative=True) is None
+    assert parse_inr_to_paise(float("nan")) is None
+    assert parse_inr_to_paise(float("inf")) is None
+    assert parse_inr_to_paise(math.inf) is None
+
+    c = _reset_db(tmp_path, monkeypatch)
+    r_nan = c.post("/onboarding", data={
+        "user_name": "NaN User",
+        "main_problem": "x",
+        "resolution_text": "y",
+        "starting_balance": "NaN",
+    }, follow_redirects=False)
+    assert r_nan.status_code == 303 and "valid+starting+balance" in r_nan.headers.get("location", "")
+
+    # Onboard irregular + save_first profile
+    c.post("/onboarding", data={
+        "user_name": "Batch1",
+        "main_problem": "Overspending",
+        "resolution_text": "Save consistently",
+        "starting_balance": "15000",
+        "cashflow_shape": "irregular",
+        "saving_style": "save_first",
+        "target_runway_days": "45",
+        "set_aside": "2000",
+    })
+    assert c.post("/capture/manual", data={"amount": "NaN", "payee": "X", "date_iso": date.today().isoformat(), "direction": "debit", "kind": "expense"}, follow_redirects=False).status_code == 303
+    assert c.get("/buy?amount=NaN").status_code == 200
+
+    # D-01: pending invoice link inside Home "How this works" is NOT double-escaped
+    c.post("/capture/invoice", data={"client_name": "Acme", "amount": "5000", "expected_date_iso": (date.today() + timedelta(days=7)).isoformat()})
+    home_html = c.get("/").text
+    assert "&lt;a href=\"/capture?tab=income\"" not in home_html
+    assert '<a href="/capture?tab=income" class="link-subtle">1 pending invoice excluded</a>' in home_html
+
+    # D-06: invalid balance input rejected without corrupting gap_paise
+    with db_module.get_conn() as conn:
+        prof = conn.execute("SELECT * FROM profiles LIMIT 1").fetchone()
+        pid = str(prof["id"])
+        acc_id = str(conn.execute("SELECT id FROM accounts WHERE profile_id = ? LIMIT 1", (pid,)).fetchone()["id"])
+        gap_before = prof["last_check_gap_paise"]
+    r_bad_bal = c.post("/review/balances", data={f"bal_{acc_id}": "abc"}, follow_redirects=False)
+    assert r_bad_bal.status_code == 303 and "valid+balance" in r_bad_bal.headers.get("location", "")
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT last_check_gap_paise FROM profiles WHERE id = ?", (pid,)).fetchone()["last_check_gap_paise"] == gap_before
+
+    # D-07: creating a second promise archives the previous active promise
+    c.post("/promises", data={"text": "Promise A", "rule_type": "custom_habit"})
+    c.post("/promises", data={"text": "Promise B", "rule_type": "custom_habit"})
+    with db_module.get_conn() as conn:
+        active_rows = conn.execute("SELECT text FROM promises WHERE profile_id = ? AND outcome = 'active'", (pid,)).fetchall()
+        assert [str(r["text"]) for r in active_rows] == ["Promise B"]
+
+    # D-09: income set_aside_add > amount is rejected
+    with db_module.get_conn() as conn:
+        sa_before = int(conn.execute("SELECT set_aside_paise FROM profiles WHERE id = ?", (pid,)).fetchone()["set_aside_paise"])
+    r_inc_bad = c.post("/capture/income", data={"amount": "1000", "set_aside_add": "5000", "source_label": "Gig"}, follow_redirects=False)
+    assert r_inc_bad.status_code == 303 and "cannot+exceed" in r_inc_bad.headers.get("location", "")
+    with db_module.get_conn() as conn:
+        assert int(conn.execute("SELECT set_aside_paise FROM profiles WHERE id = ?", (pid,)).fetchone()["set_aside_paise"]) == sa_before
+
+    # D-04: idempotent mark_goal_bought (route + Pip) and mark_bill_paid (Pip by bill_id)
+    c.post("/review/goals", data={"name": "Bag", "target": "1200", "kind": "planned_buy", "priority": "want"})
+    with db_module.get_conn() as conn:
+        gid = str(conn.execute("SELECT id FROM goals WHERE profile_id = ? AND name = 'Bag'", (pid,)).fetchone()["id"])
+    assert c.post(f"/review/goals/{gid}/buy", follow_redirects=False).status_code == 303
+    r_dup_goal = c.post(f"/review/goals/{gid}/buy", follow_redirects=False)
+    assert "Already+marked+bought" in r_dup_goal.headers.get("location", "")
+    with db_module.get_conn() as conn:
+        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
+        assert conn.execute("SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND payee = 'Bag'", (pid,)).fetchone()["c"] == 1
+        assert pip_mod.execute_write_action(conn, prof, "mark_goal_bought", {"goal_id": gid})["ok"] is False
+
+    c.post("/review/bills", data={"name": "Net", "amount": "500", "due_date_iso": (date.today() + timedelta(days=3)).isoformat()})
+    with db_module.get_conn() as conn:
+        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
+        bid = str(conn.execute("SELECT id FROM recurring_bills WHERE profile_id = ? AND name = 'Net'", (pid,)).fetchone()["id"])
+        assert pip_mod.execute_write_action(conn, prof, "mark_bill_paid", {"bill_id": bid})["ok"] is True
+        assert pip_mod.execute_write_action(conn, prof, "mark_bill_paid", {"bill_id": bid})["ok"] is False
+        assert conn.execute("SELECT COUNT(*) AS c FROM transactions WHERE profile_id = ? AND payee = 'Net' AND kind = 'bill_payment'", (pid,)).fetchone()["c"] == 1
+
+    # D-25 + P2-03: irregular profile saves with blank next_inflow_date; rebalance hidden unless spend_cap
+    settings_html = c.get("/settings").text
+    assert 'id="setRebalanceSection" hidden' in settings_html
+    r_set = c.post("/settings/profile", data={
+        "user_name": "Batch1",
+        "main_problem": "Overspending",
+        "resolution_text": "Save consistently",
+        "next_inflow_date": "",
+        "cashflow_shape": "irregular",
+        "saving_style": "save_first",
+        "target_runway_days": "60",
+    }, follow_redirects=False)
+    assert r_set.status_code == 303
+
+    # D-26: export.json includes all newer user tables
+    exp = c.get("/settings/export.json").json()
+    for key in ("goals", "dues", "period_adjustments", "savings_ledger", "agent_memories", "agent_threads", "agent_messages", "agent_activity_log"):
+        assert key in exp, f"missing {key} in export.json"
+
+    # D-28: pocksy_pip_flash sets Secure over HTTPS
+    r_flash = c.post("/ask/clear", headers={"X-Forwarded-Proto": "https"}, follow_redirects=False)
+    set_cookie = r_flash.headers.get("set-cookie", "")
+    assert "pocksy_pip_flash=" in set_cookie and "Secure" in set_cookie
+
+
+def test_batch2_budget_coherence(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    c = _reset_db(tmp_path, monkeypatch)
+    today = date.today()
+    # D-02 (Option A): spend_cap + monthly aligns Hero with cycle spending limit across all cashflow shapes
+    for sh in ("fixed_periodic", "irregular", "mixed"):
+        sc = _reset_db(tmp_path / sh, monkeypatch)
+        sc.post("/onboarding", data={
+            "user_name": f"Cap_{sh}",
+            "main_problem": "Overspending",
+            "resolution_text": "Stay under 45k",
+            "starting_balance": "50000",
+            "set_aside": "5000",
+            "cashflow_shape": sh,
+            "saving_style": "spend_cap",
+            "budget_period": "monthly",
+            "next_inflow_date": (today + timedelta(days=120)).isoformat(),
+            "target_runway_days": "120",
+            "cycle_cap": "45000",
+            "cycle_cap_buffer_pct": "10",
+        })
+        with db_module.get_conn() as conn:
+            p = conn.execute("SELECT * FROM profiles LIMIT 1").fetchone()
+            pid = str(p["id"])
+            # Spend ₹13,000 earlier this calendar month
+            d_prev = (today.replace(day=1) + timedelta(days=1)).isoformat() if today.day >= 2 else today.isoformat()
+            conn.execute(
+                "INSERT INTO transactions(id, profile_id, date_iso, amount_paise, direction, kind, payee, category, source, created_at) VALUES ('tbig', ?, ?, 1300000, 'debit', 'expense', 'BigBuy', 'Other', 'typed', ?)",
+                (pid, d_prev, today.isoformat() + "T10:00:00Z"),
+            )
+            conn.commit()
+            snap = db_module.get_or_lock_today_snapshot(conn, p)
+        pv = snap["period_view"]
+        assert pv["is_over"] is False, f"{sh}: expected not over, got {pv}"
+        assert pv["kicker"] == "Safe this month"
+        html = sc.get("/").text
+        assert "Over this month" not in html
+
+    # P2-02: suppress yesterday sweep prompt when over budget
+    c = _reset_db(tmp_path / "sweep", monkeypatch)
+    c.post("/onboarding", data={
+        "user_name": "Sw", "main_problem": "x", "resolution_text": "y",
+        "starting_balance": "5000", "next_inflow_date": (today + timedelta(days=10)).isoformat(),
+    })
+    with db_module.get_conn() as conn:
+        p = conn.execute("SELECT * FROM profiles LIMIT 1").fetchone()
+        pid = str(p["id"])
+        conn.execute(
+            "INSERT INTO daily_snapshots(profile_id, date_iso, opening_allowed_paise, pool_start_paise, days_remaining) VALUES (?, ?, 50000, 500000, 11)",
+            (pid, (today - timedelta(days=1)).isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO transactions(id, profile_id, date_iso, amount_paise, direction, kind, payee, category, source, created_at) VALUES ('tover', ?, ?, 100000, 'debit', 'expense', 'Huge', 'Food', 'typed', ?)",
+            (pid, today.isoformat(), today.isoformat() + "T10:00:00Z"),
+        )
+        conn.commit()
+        snap = db_module.get_or_lock_today_snapshot(conn, p)
+        assert snap["view"].is_over is True
+        assert db_module.get_yesterday_leftover(conn, p, snap) is None
+
+    # P2-01 (Option A) + D-08: bill add/pay keeps today's morning lock unchanged, undo reverts is_paid & buy_decisions
+    c = _reset_db(tmp_path / "bills", monkeypatch)
+    c.post("/onboarding", data={
+        "user_name": "BillLock", "main_problem": "x", "resolution_text": "y",
+        "starting_balance": "20000", "set_aside": "2000", "next_inflow_date": (today + timedelta(days=20)).isoformat(),
+    })
+    with db_module.get_conn() as conn:
+        p = conn.execute("SELECT * FROM profiles LIMIT 1").fetchone()
+        pid = str(p["id"])
+        open_before = db_module.get_or_lock_today_snapshot(conn, p)["view"].opening_allowed_paise
+    c.post("/review/bills", data={"name": "Net", "amount": "1200", "due_date_iso": (today + timedelta(days=5)).isoformat()})
+    with db_module.get_conn() as conn:
+        p = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
+        bid = str(conn.execute("SELECT id FROM recurring_bills WHERE profile_id = ? LIMIT 1", (pid,)).fetchone()["id"])
+        assert db_module.get_or_lock_today_snapshot(conn, p)["view"].opening_allowed_paise == open_before
+    c.post(f"/review/bills/{bid}/pay")
+    with db_module.get_conn() as conn:
+        p = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
+        assert db_module.get_or_lock_today_snapshot(conn, p)["view"].opening_allowed_paise == open_before
+        bill_tx = str(conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND kind = 'bill_payment'", (pid,)).fetchone()["id"])
+    c.post(f"/transactions/{bill_tx}/undo")
+    with db_module.get_conn() as conn:
+        assert int(conn.execute("SELECT is_paid FROM recurring_bills WHERE id = ?", (bid,)).fetchone()["is_paid"]) == 0
+
+    c.post("/buy/wait", data={"amount": "500", "item_name": "Earphones"})
+    with db_module.get_conn() as conn:
+        wid = str(conn.execute("SELECT id FROM buy_decisions WHERE profile_id = ? LIMIT 1", (pid,)).fetchone()["id"])
+    c.post("/buy/pay", data={"amount": "500", "item_name": "Earphones", "wait_id": wid})
+    with db_module.get_conn() as conn:
+        btx = str(conn.execute("SELECT id FROM transactions WHERE profile_id = ? AND payee = 'Earphones'", (pid,)).fetchone()["id"])
+    c.post(f"/transactions/{btx}/undo")
+    with db_module.get_conn() as conn:
+        assert conn.execute("SELECT decision FROM buy_decisions WHERE id = ?", (wid,)).fetchone()["decision"] == "wait"
+
+    # D-05: fresh demo seeds matching goals row + count_cap promise
+    dc = _reset_db(tmp_path / "demo", monkeypatch)
+    dc.post("/demo/start")
+    with db_module.get_conn() as conn:
+        dp = conn.execute("SELECT * FROM profiles WHERE is_demo = 1 LIMIT 1").fetchone()
+        dpid = str(dp["id"])
+        goals = conn.execute("SELECT name, target_paise, saved_paise FROM goals WHERE profile_id = ?", (dpid,)).fetchall()
+        assert len(goals) == 1 and str(goals[0]["name"]) == "2-month cushion" and int(goals[0]["saved_paise"]) == 350000
+        prom = conn.execute("SELECT rule_type, category FROM promises WHERE profile_id = ? AND outcome = 'active'", (dpid,)).fetchone()
+        assert prom["rule_type"] == "count_cap" and prom["category"] == "Food"
+
+
+def test_batch3_and_batch4_remediation(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from datetime import date, timedelta
+    import json
+    from unittest.mock import AsyncMock
+    from app.domain.insights import TxFact, compute_worth_it_summary, analyze_spending_patterns
+    from app.domain.proactive import get_frequent_spend_chips
+    from app.html_translate import translate_html_document
+    import app.pip_agent as pip_mod
+
+    # D-23: worth_it_rating=5 overrides legacy worth_it='no'
+    ws = compute_worth_it_summary([
+        TxFact(id="1", date_iso="2026-12-20", amount_paise=10000, direction="debit", kind="expense", payee="A", category="Food", worth_it="no", worth_it_rating=5),
+    ])
+    assert ws["not_worth_count"] == 0 and ws["worth_count"] == 1
+
+    # D-12: tiny prior-period denominator uses absolute ₹ delta instead of huge %
+    pat = analyze_spending_patterns([
+        TxFact(id="c1", date_iso=date.today().isoformat(), amount_paise=100000, direction="debit", kind="expense", payee="Big", category="Food"),
+        TxFact(id="p1", date_iso=(date.today() - timedelta(days=35)).isoformat(), amount_paise=10000, direction="debit", kind="expense", payee="Tiny", category="Food"),
+    ], today_date_iso=date.today().isoformat(), days=30, compare_prev=True)
+    assert all("%" not in h or "higher" in h for h in pat["highlights"] if "previous 30 days" in h)
+
+    # D-17: Bills category excluded from Quick add frequent chips
+    chips = get_frequent_spend_chips([
+        TxFact(id="b1", date_iso="2026-12-01", amount_paise=19900, direction="debit", kind="expense", payee="StreamBox OTT", category="Bills"),
+        TxFact(id="b2", date_iso="2026-11-01", amount_paise=19900, direction="debit", kind="expense", payee="StreamBox OTT", category="Bills"),
+        TxFact(id="f1", date_iso="2026-12-01", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food"),
+        TxFact(id="f2", date_iso="2026-12-02", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food"),
+    ])
+    assert [ch["payee"] for ch in chips] == ["Chai"]
+
+    # D-14, D-27, D-21, D-24, D-16, D-22, P2-04, P2-05
+    c = _reset_db(tmp_path, monkeypatch)
+    c.post("/demo/start")
+    r_rb = c.get("/review/balances", follow_redirects=False)
+    assert r_rb.status_code == 303 and r_rb.headers["location"] == "/review?tab=balances"
+    assert 'class="demo-chip"' in c.get("/settings").text
+    assert 'class="brand-icon"' not in c.get("/onboarding").text.split('id="onbLanding"')[0]
+
+    # D-24: POST /ask uses 303 PRG redirect on success
+    monkeypatch.setattr("app.routes.ask.sarvam_configured", lambda: True)
+    monkeypatch.setattr("app.routes.ask.run_pip_turn", AsyncMock(return_value={"ok": True, "answer": "Hi"}))
+    r_ask = c.post("/ask", data={"question": "hello"}, follow_redirects=False)
+    assert r_ask.status_code == 303 and r_ask.headers["location"].startswith("/ask")
+
+    # D-16: save_memory rejects amounts without ₹ symbol when paired with rent/monthly keywords
+    with db_module.get_conn() as conn:
+        prof = conn.execute("SELECT * FROM profiles LIMIT 1").fetchone()
+        assert pip_mod.execute_write_action(conn, prof, "save_memory", {"content": "Rent is 8500 every month"})["ok"] is False
+        assert pip_mod.execute_write_action(conn, prof, "save_memory", {"content": "Prefers paying for groceries in cash"})["ok"] is True
+
+        # D-22: stale processing PDF job (>5 min) marked failed on status poll
+        pid = str(prof["id"])
+        acc_id = str(conn.execute("SELECT id FROM accounts WHERE profile_id = ? LIMIT 1", (pid,)).fetchone()["id"])
+        old_ts = "2020-01-01T00:00:00+00:00"
+        conn.execute(
+            "INSERT INTO statement_import_jobs(id, profile_id, account_id, filename, status, stage_label, created_at, updated_at) VALUES ('oldjob', ?, ?, 's.pdf', 'processing', 'Scanning', ?, ?)",
+            (pid, acc_id, old_ts, old_ts),
+        )
+        conn.commit()
+    st = c.get(f"/review/balances/{acc_id}/import/oldjob/status").json()
+    assert st["status"] == "failed" and "timed out" in st["error_message"].lower()
+
+    # P2-04 + P2-05: import commit auto-categorizes Swiggy -> Food and does not overwrite global last_balance_checked_at
+    with db_module.get_conn() as conn:
+        prev_global_chk = conn.execute("SELECT last_balance_checked_at FROM profiles WHERE id = ?", (pid,)).fetchone()["last_balance_checked_at"]
+        payload = json.dumps({
+            "source": "pdf_statement",
+            "closing_balance_paise": 999900,
+            "rows": [{"date_iso": date.today().isoformat(), "amount_paise": 25000, "direction": "debit", "payee": "Swiggy Instamart", "category": "Other"}],
+        })
+        conn.execute(
+            "INSERT INTO statement_import_jobs(id, profile_id, account_id, filename, status, stage_label, result_json, created_at, updated_at) VALUES ('rdyjob', ?, ?, 's.pdf', 'ready', 'Ready', ?, ?, ?)",
+            (pid, acc_id, payload, old_ts, old_ts),
+        )
+        conn.commit()
+    c.post(f"/review/balances/{acc_id}/import/rdyjob/commit", data={"sel_0": "1", "update_closing": "1"}, follow_redirects=False)
+    with db_module.get_conn() as conn:
+        tx = conn.execute("SELECT category FROM transactions WHERE profile_id = ? AND payee = 'Swiggy Instamart'", (pid,)).fetchone()
+        assert tx["category"] == "Food"
+        assert conn.execute("SELECT last_balance_checked_at FROM profiles WHERE id = ?", (pid,)).fetchone()["last_balance_checked_at"] == prev_global_chk
+
+    # P2-07 / P2-11 / P2-08: curated glossaries + dynamic patterns + numeric guard + Urdu bidi span
+    ta_html = asyncio.run(translate_html_document('<html lang="ta-IN"><body><nav><span>Pip</span><span>Plan</span><span>Speak</span><span>Home</span></nav><span>11 days left</span></body></html>', "ta-IN", allow_api=False))
+    assert "பைதான்" not in ta_html and "பிப்" in ta_html and "திட்டம்" in ta_html and "பேசவும்" in ta_html and "முகப்பு" in ta_html and "11" in ta_html
+    ml_html = asyncio.run(translate_html_document('<html lang="ml-IN"><body><span>11 days left</span><span>Pip</span><span>Dues</span></body></html>', "ml-IN", allow_api=False))
+    assert "11" in ml_html and "പന്ത്രണ്ട്" not in ml_html and "പിപ്" in ml_html and "ബാക്കി" in ml_html
+    ur_html = asyncio.run(translate_html_document('<html lang="ur-IN" dir="rtl"><body><button>Set aside</button><span>Set aside ₹260?</span><span>Recurring</span></body></html>', "ur-IN", allow_api=False))
+    assert "ماحول" not in ur_html and "الگ رکھیں" in ur_html and "بار بار" in ur_html and '<span class="bidi-ltr">₹260</span>' in ur_html

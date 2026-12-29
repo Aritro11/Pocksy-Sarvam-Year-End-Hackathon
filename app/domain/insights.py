@@ -97,9 +97,9 @@ def compute_worth_it_summary(txs: list[TxFact], *, since_iso: str | None = None)
             rating = 1
         elif rating is None and t.worth_it == "yes":
             rating = 5
-        if (rating is not None and rating <= 2) or t.worth_it == "no":
+        if rating is not None and rating <= 2:
             not_worth.append(t)
-        elif (rating is not None and rating >= 4) or t.worth_it == "yes":
+        elif rating is not None and rating >= 4:
             worth_count += 1
 
     not_worth_total = sum(t.amount_paise for t in not_worth)
@@ -638,3 +638,278 @@ def build_spoken_daily_brief(
     if accounted_label and accounted_label != "Pending check":
         parts.append(f"Trust check: {accounted_label}.")
     return " ".join(parts)
+
+
+def analyze_spending_patterns(
+    txs: list[TxFact],
+    *,
+    days: int = 30,
+    today_date_iso: str | None = None,
+    category: str | None = None,
+    compare_prev: bool = True,
+) -> dict[str, Any]:
+    """Single deterministic behavioral analytics engine used by both Review -> Insights and Pip.
+
+    Computes exact integer paise distributions, concentration, period deltas, timing patterns,
+    repeat merchants, and satisfaction (worth-it rating) correlations so neither the UI nor the
+    LLM ever has to estimate percentages or totals.
+    """
+    win = max(7, min(180, int(days or 30)))
+    try:
+        today_d = date.fromisoformat(today_date_iso) if today_date_iso else date.today()
+    except ValueError:
+        today_d = date.today()
+    cur_start = (today_d - timedelta(days=win - 1)).isoformat()
+    prev_end = (today_d - timedelta(days=win)).isoformat()
+    prev_start = (today_d - timedelta(days=win * 2 - 1)).isoformat()
+    today_s = today_d.isoformat()
+    cat_filter = (category or "").strip().lower()
+
+    def _matches_cat(t: TxFact) -> bool:
+        return not cat_filter or (t.category or "Other").lower() == cat_filter
+
+    cur_exp = [
+        t for t in txs
+        if t.kind == "expense" and t.direction == "debit"
+        and cur_start <= t.date_iso <= today_s and _matches_cat(t)
+    ]
+    prev_exp = [
+        t for t in txs
+        if t.kind == "expense" and t.direction == "debit"
+        and prev_start <= t.date_iso <= prev_end and _matches_cat(t)
+    ]
+    cur_inc = [
+        t for t in txs
+        if t.kind == "income" and t.direction == "credit"
+        and cur_start <= t.date_iso <= today_s
+    ]
+
+    total_exp = sum(t.amount_paise for t in cur_exp)
+    total_inc = sum(t.amount_paise for t in cur_inc)
+    prev_total_exp = sum(t.amount_paise for t in prev_exp)
+    tx_count = len(cur_exp)
+    avg_paise = (total_exp // tx_count) if tx_count else 0
+
+    amounts_sorted = sorted(t.amount_paise for t in cur_exp)
+    if not amounts_sorted:
+        median_paise = 0
+    elif tx_count % 2 == 1:
+        median_paise = amounts_sorted[tx_count // 2]
+    else:
+        median_paise = (amounts_sorted[tx_count // 2 - 1] + amounts_sorted[tx_count // 2]) // 2
+
+    def _pct(part: int, whole: int) -> int:
+        return round((part * 100) / whole) if whole > 0 else 0
+
+    delta_paise = total_exp - prev_total_exp if compare_prev else 0
+    delta_pct = round(((total_exp - prev_total_exp) * 100) / prev_total_exp) if (compare_prev and prev_total_exp > 0) else None
+
+    # Top 3 spends with exact share %
+    top_sorted = sorted(cur_exp, key=lambda t: t.amount_paise, reverse=True)
+    top_spends = [
+        {
+            "tx_id": t.id,
+            "date": t.date_iso,
+            "payee": t.payee,
+            "category": t.category or "Other",
+            "amount_paise": t.amount_paise,
+            "amount": format_inr(t.amount_paise),
+            "share_pct": _pct(t.amount_paise, total_exp),
+            "is_one_off": t.is_one_off,
+        }
+        for t in top_sorted[:3]
+    ]
+
+    # Small spends (< ₹200)
+    small_list = [t for t in cur_exp if t.amount_paise < 20000]
+    small_total = sum(t.amount_paise for t in small_list)
+
+    # One-off vs habitual
+    one_off_list = [t for t in cur_exp if t.is_one_off]
+    one_off_total = sum(t.amount_paise for t in one_off_list)
+
+    # Late-night spends
+    late_list = [t for t in cur_exp if _is_late_night(t)]
+    late_total = sum(t.amount_paise for t in late_list)
+
+    # Weekday vs weekend & peak day
+    wd_totals: dict[int, int] = defaultdict(int)
+    wkday_total = 0
+    wkend_total = 0
+    for t in cur_exp:
+        try:
+            dow = date.fromisoformat(t.date_iso).weekday()
+        except ValueError:
+            continue
+        wd_totals[dow] += t.amount_paise
+        if dow >= 5:
+            wkend_total += t.amount_paise
+        else:
+            wkday_total += t.amount_paise
+    wd_names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    peak_day = None
+    if wd_totals:
+        best_dow, best_amt = max(wd_totals.items(), key=lambda kv: kv[1])
+        peak_day = {"day": wd_names[best_dow], "total_paise": best_amt, "total": format_inr(best_amt), "share_pct": _pct(best_amt, total_exp)}
+
+    # Count weekdays/weekends in window for fair daily averages
+    n_wkday = 0
+    n_wkend = 0
+    for offset in range(win):
+        d_i = today_d - timedelta(days=offset)
+        if d_i.weekday() >= 5:
+            n_wkend += 1
+        else:
+            n_wkday += 1
+    wkday_avg = (wkday_total // n_wkday) if n_wkday else 0
+    wkend_avg = (wkend_total // n_wkend) if n_wkend else 0
+
+    # Category totals & deltas vs previous window
+    cur_cat: dict[str, int] = defaultdict(int)
+    cur_cat_cnt: dict[str, int] = defaultdict(int)
+    prev_cat: dict[str, int] = defaultdict(int)
+    for t in cur_exp:
+        c = t.category or "Other"
+        cur_cat[c] += t.amount_paise
+        cur_cat_cnt[c] += 1
+    for t in prev_exp:
+        prev_cat[t.category or "Other"] += t.amount_paise
+
+    cat_deltas: list[dict[str, Any]] = []
+    for c, amt in sorted(cur_cat.items(), key=lambda kv: kv[1], reverse=True):
+        p_amt = prev_cat.get(c, 0)
+        d_pct = round(((amt - p_amt) * 100) / p_amt) if (compare_prev and p_amt > 0) else None
+        cat_deltas.append(
+            {
+                "category": c,
+                "total_paise": amt,
+                "total": format_inr(amt),
+                "count": cur_cat_cnt[c],
+                "share_pct": _pct(amt, total_exp),
+                "prev_total": format_inr(p_amt) if compare_prev else None,
+                "delta_paise": amt - p_amt if compare_prev else 0,
+                "delta_pct": d_pct,
+            }
+        )
+
+    # Repeat merchants (>= 2 transactions)
+    merch_groups: dict[str, list[TxFact]] = defaultdict(list)
+    for t in cur_exp:
+        mk = _normalize_merchant(t.payee)
+        if mk:
+            merch_groups[mk].append(t)
+    repeat_merchants = []
+    for _, items in sorted(merch_groups.items(), key=lambda kv: (-sum(x.amount_paise for x in kv[1]), -len(kv[1]))):
+        if len(items) < 2:
+            continue
+        m_tot = sum(x.amount_paise for x in items)
+        repeat_merchants.append(
+            {
+                "payee": items[0].payee,
+                "count": len(items),
+                "total_paise": m_tot,
+                "total": format_inr(m_tot),
+                "avg": format_inr(m_tot // len(items)),
+                "share_pct": _pct(m_tot, total_exp),
+            }
+        )
+        if len(repeat_merchants) >= 5:
+            break
+
+    # Satisfaction / regret correlation
+    low_rated = []
+    high_rated = 0
+    for t in cur_exp:
+        r = t.worth_it_rating
+        if r is None and t.worth_it == "no":
+            r = 1
+        elif r is None and t.worth_it == "yes":
+            r = 5
+        if r is not None and r <= 2:
+            low_rated.append(t)
+        elif r is not None and r >= 4:
+            high_rated += 1
+    low_total = sum(t.amount_paise for t in low_rated)
+    low_by_cat: dict[str, int] = defaultdict(int)
+    low_late = 0
+    low_notes: list[str] = []
+    for t in low_rated:
+        low_by_cat[t.category or "Other"] += t.amount_paise
+        if _is_late_night(t):
+            low_late += 1
+        if t.worth_it_note:
+            low_notes.append(t.worth_it_note[:60])
+    top_regret_cat = max(low_by_cat.items(), key=lambda kv: kv[1])[0] if low_by_cat else None
+
+    # Crisp factual highlights (shared by Review -> Insights and Pip)
+    highlights: list[str] = []
+    if top_spends and total_exp > 0:
+        ts = top_spends[0]
+        if ts["share_pct"] >= 30:
+            highlights.append(f"Top spend {ts['payee']} ({ts['amount']}) is {ts['share_pct']}% of your {win}-day total.")
+        elif small_list and _pct(small_total, total_exp) >= 40:
+            highlights.append(f"{len(small_list)} small spends under ₹200 make up {_pct(small_total, total_exp)}% ({format_inr(small_total)}).")
+    if wkday_avg > 0 and wkend_avg > 0:
+        if wkend_avg >= int(wkday_avg * 1.4):
+            highlights.append(f"Weekends average {format_inr(wkend_avg)}/day vs {format_inr(wkday_avg)}/day on weekdays.")
+        elif wkday_avg >= int(wkend_avg * 1.4):
+            highlights.append(f"Weekdays average {format_inr(wkday_avg)}/day vs {format_inr(wkend_avg)}/day on weekends.")
+    if late_list:
+        highlights.append(f"{len(late_list)} late-night spends total {format_inr(late_total)} ({_pct(late_total, total_exp)}%).")
+    if repeat_merchants:
+        rm = repeat_merchants[0]
+        highlights.append(f"Most frequent: {rm['payee']} ({rm['count']}x, {rm['total']}).")
+    if low_rated:
+        reg_txt = f" in {top_regret_cat}" if top_regret_cat else ""
+        highlights.append(f"{len(low_rated)} low-rated spends (≤2★) total {format_inr(low_total)}, led{reg_txt}.")
+    if delta_pct is not None and abs(delta_pct) >= 15:
+        dir_word = "up" if delta_pct > 0 else "down"
+        if prev_total_exp < 50000 or abs(delta_pct) > 250:
+            highlights.append(f"Total spend is {format_inr(abs(delta_paise))} {'higher' if delta_paise > 0 else 'lower'} vs the previous {win} days.")
+        else:
+            highlights.append(f"Total spend is {dir_word} {abs(delta_pct)}% vs the previous {win} days.")
+
+    return {
+        "window_days": win,
+        "category_filter": cat_filter or None,
+        "tx_count": tx_count,
+        "total_expense_paise": total_exp,
+        "total_expense": format_inr(total_exp),
+        "total_income_paise": total_inc,
+        "total_income": format_inr(total_inc),
+        "avg_spend": format_inr(avg_paise),
+        "median_spend": format_inr(median_paise),
+        "prev_total_expense": format_inr(prev_total_exp) if compare_prev else None,
+        "delta_expense": format_inr(abs(delta_paise)) + (" higher" if delta_paise > 0 else " lower") if (compare_prev and prev_total_exp > 0) else None,
+        "delta_pct": delta_pct,
+        "top_spends": top_spends,
+        "small_spends_under_200": {
+            "count": len(small_list),
+            "total": format_inr(small_total),
+            "share_pct": _pct(small_total, total_exp),
+        },
+        "one_off": {
+            "count": len(one_off_list),
+            "total": format_inr(one_off_total),
+            "share_pct": _pct(one_off_total, total_exp),
+        },
+        "late_night": {
+            "count": len(late_list),
+            "total": format_inr(late_total),
+            "share_pct": _pct(late_total, total_exp),
+        },
+        "weekday_avg": format_inr(wkday_avg),
+        "weekend_avg": format_inr(wkend_avg),
+        "peak_weekday": peak_day,
+        "category_breakdown": cat_deltas[:6],
+        "repeat_merchants": repeat_merchants,
+        "satisfaction": {
+            "low_rated_count": len(low_rated),
+            "low_rated_total": format_inr(low_total),
+            "high_rated_count": high_rated,
+            "top_regret_category": top_regret_cat,
+            "low_rated_late_night_count": low_late,
+            "sample_notes": low_notes[:4],
+        },
+        "highlights": highlights[:5],
+    }

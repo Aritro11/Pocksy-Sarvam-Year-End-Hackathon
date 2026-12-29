@@ -20,7 +20,7 @@ from fastapi.responses import Response
 
 from app.db import init_db
 from app.html_translate import detect_html_lang, translate_html_document
-from app.routes import ask, buy, capture, dues, home, logs, onboarding, plan, review, settings
+from app.routes import ask, buy, capture, dues, home, logs, onboarding, plan, review, settings, statement_import
 from app.routes.common import client_ip
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -82,5 +82,6 @@ app.include_router(logs.router)
 app.include_router(dues.router)
 app.include_router(buy.router)
 app.include_router(review.router)
+app.include_router(statement_import.router)
 app.include_router(ask.router)
 app.include_router(settings.router)

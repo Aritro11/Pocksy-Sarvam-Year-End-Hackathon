@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import math
 import re
 
 PAISE_PER_RUPEE = 100
@@ -24,6 +25,8 @@ def parse_inr_to_paise(raw: str | int | float | None, *, allow_negative: bool = 
             return None
         return raw * PAISE_PER_RUPEE
     if isinstance(raw, float):
+        if not math.isfinite(raw):
+            return None
         text = str(raw)
     else:
         text = str(raw).strip()
@@ -36,6 +39,8 @@ def parse_inr_to_paise(raw: str | int | float | None, *, allow_negative: bool = 
     try:
         dec = Decimal(cleaned)
     except InvalidOperation:
+        return None
+    if not dec.is_finite():
         return None
     if dec < 0 and not allow_negative:
         return None

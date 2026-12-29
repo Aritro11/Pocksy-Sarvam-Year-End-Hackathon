@@ -176,8 +176,25 @@ def create_demo_profile(conn: sqlite3.Connection, session_token: str) -> str:
 
     conn.execute(
         """
-        INSERT INTO promises(id, profile_id, week_start_iso, text, outcome, created_at)
-        VALUES (?, ?, ?, ?, 'active', ?)
+        INSERT INTO goals(id, profile_id, name, kind, priority, target_paise, saved_paise, target_date_iso, status, created_at)
+        VALUES (?, ?, ?, 'save_goal', 'must', ?, ?, ?, 'active', ?)
+        """,
+        (
+            "dg-" + uuid.uuid4().hex[:8],
+            profile_id,
+            "2-month cushion",
+            2000000,
+            350000,
+            (today + timedelta(days=90)).isoformat(),
+            _now_iso(),
+        ),
+    )
+
+    conn.execute(
+        """
+        INSERT INTO promises(id, profile_id, week_start_iso, text, outcome, created_at,
+                             rule_type, category, max_count, period, retry_count, check_ins_json)
+        VALUES (?, ?, ?, ?, 'active', ?, 'count_cap', 'Food', 0, 'week', 0, '[]')
         """,
         ("dp-" + uuid.uuid4().hex[:8], profile_id, get_week_start_iso(today), "Skip late-night food orders after 10 PM", _now_iso()),
     )

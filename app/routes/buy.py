@@ -422,6 +422,7 @@ async def buy_pay(
             account_id=acc_id,
             source="buy_check",
             explicit_kind="expense",
+            linked_buy_decision_id=wait_id.strip() or None,
         )
         conn.commit()
     return RedirectResponse(

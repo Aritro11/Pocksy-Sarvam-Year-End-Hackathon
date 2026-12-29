@@ -1075,6 +1075,11 @@ async def capture_income(
     if not amt_paise or amt_paise <= 0:
         return RedirectResponse(url="/capture?tab=income&note=Invalid+amount", status_code=303)
     aside_paise = parse_inr_to_paise(set_aside_add) or 0
+    if aside_paise > amt_paise:
+        return RedirectResponse(
+            url="/capture?tab=income&note=Set+aside+cannot+exceed+income+amount",
+            status_code=303,
+        )
     with get_conn() as conn:
         _, profile = get_session_profile(conn, request)
         if profile is None:

@@ -895,8 +895,18 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
     type_col = _find_col(("type", "dr/cr", "cr/dr"))
     utr_col = _find_col(("utr", "rrn", "ref", "chq"))
 
+    raw_rows = [r for r in reader if r]
+    # Detect signed single-column AMOUNT dialect (e.g. Slice: "-3026" debit, "6000" / "0.99" credit)
+    signed_amt_dialect = False
+    if amt_col and not debit_col and not credit_col and not type_col:
+        for rr in raw_rows:
+            rv = str(rr.get(amt_col) or "").strip()
+            if rv.startswith("-") or rv.startswith("−") or rv.startswith("+"):
+                signed_amt_dialect = True
+                break
+
     parsed: list[dict[str, Any]] = []
-    for row in reader:
+    for row in raw_rows:
         if not row:
             continue
         desc = str(row.get(desc_col) or "").strip() if desc_col else ""
@@ -911,6 +921,7 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
 
         amount_paise: int | None = None
         direction = "debit"
+        direction_uncertain = False
         if debit_p and debit_p > 0:
             amount_paise = debit_p
             direction = "debit"
@@ -920,7 +931,7 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
         elif amt_col:
             raw_amt = str(row.get(amt_col) or "").strip()
             t_flag = str(row.get(type_col) or "").strip().lower() if type_col else ""
-            if raw_amt.startswith("-"):
+            if raw_amt.startswith("-") or raw_amt.startswith("−"):
                 amount_paise = parse_inr_to_paise(raw_amt[1:])
                 direction = "debit"
             elif raw_amt.startswith("+"):
@@ -928,7 +939,16 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
                 direction = "credit"
             else:
                 amount_paise = parse_inr_to_paise(raw_amt)
-                direction = "credit" if t_flag in {"cr", "credit", "deposit"} else "debit"
+                if type_col:
+                    direction = "credit" if t_flag in {"cr", "credit", "deposit"} else "debit"
+                elif signed_amt_dialect:
+                    direction = "credit"
+                else:
+                    # Unsigned single-column AMOUNT CSV: infer obvious credit keywords, flag for review (D-11).
+                    desc_low = desc.lower()
+                    credit_kw = ("salary", "refund", "cashback", "interest", "credited", "deposit", "dividend", "payout", "bonus", "reimburse")
+                    direction = "credit" if any(k in desc_low for k in credit_kw) else "debit"
+                    direction_uncertain = True
 
         if not amount_paise or amount_paise <= 0:
             continue
@@ -942,6 +962,7 @@ def parse_csv_statement(raw_bytes: bytes, *, fallback_date_iso: str) -> list[dic
                 "raw_note": desc[:200],
                 "date_fallback": date_fallback,
                 "date_raw": date_raw,
+                "direction_uncertain": direction_uncertain,
             }
         )
     return parsed

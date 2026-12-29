@@ -318,17 +318,25 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
           const daily = pool / days;
           if (cap > 0 && total > cap) {{
             previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong> from your ' + fmtInr(cap) + ' limit over ' + days + ' days. ' + fmtInr(Math.max(0, total - pool)) + ' stays untouched.';
-          }} else if (cap > 0) {{
-            previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong> over ' + days + ' days.';
           }} else {{
             previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong> over ' + days + ' days.';
           }}
-        }} else {{
-          const sfAmt = parseAmt(document.getElementById('save_first_target')?.value || '');
-          const reserved = existingAside + sfAmt;
+        }} else if (style === 'balance_floor') {{
+          const floor = parseAmt(document.getElementById('balance_floor')?.value || '');
+          const reserved = existingAside + floor;
           const pool = Math.max(0, total - reserved);
           const daily = pool / days;
-          previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong>' + (reserved > 0 ? ' after ' + fmtInr(reserved) + ' set aside' : '') + ', over ' + days + ' days.';
+          previewText.innerHTML = '<strong>' + fmtInr(daily) + '/day</strong>' + (floor > 0 ? ' keeping ' + fmtInr(floor) + ' floor untouched' : '') + ', over ' + days + ' days.';
+        }} else {{
+          const sfAmt = parseAmt(document.getElementById('save_first_target')?.value || '');
+          const poolNow = Math.max(0, total - existingAside);
+          const poolLocked = Math.max(0, total - existingAside - sfAmt);
+          const dailyLocked = poolLocked / days;
+          if (sfAmt > 0) {{
+            previewText.innerHTML = '<strong>' + fmtInr(dailyLocked) + '/day</strong> once ' + fmtInr(sfAmt) + ' is reserved (<strong>' + fmtInr(poolNow / days) + '/day</strong> until you lock it), over ' + days + ' days.';
+          }} else {{
+            previewText.innerHTML = '<strong>' + fmtInr(poolNow / days) + '/day</strong>' + (existingAside > 0 ? ' after ' + fmtInr(existingAside) + ' already saved' : '') + ', over ' + days + ' days.';
+          }}
         }}
       }}
 
@@ -481,15 +489,6 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
         radio.addEventListener('click', () => {{
           syncModeFields();
           saveDraft(true);
-          const stepEl = radio.closest('.wiz-step');
-          if (!stepEl || !stepEl.classList.contains('active')) return;
-          if (radio.name === 'saving_style' || radio.name === 'main_problem') return;
-          const textInp = stepEl.querySelector('input[type="text"]');
-          if (textInp && !textInp.value.trim()) {{
-            setTimeout(() => textInp.focus({{ preventScroll: true }}), 80);
-            return;
-          }}
-          scheduleAdvance();
         }});
       }});
       syncModeFields();
@@ -539,14 +538,13 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
 
     has_active_profile = profile is not None
     back_to_app_html = (
-        '<a href="/" class="link-subtle" style="font-size:13px;font-weight:600;white-space:nowrap;">Back to app</a>'
+        f'<a href="/" class="onb-back-app">{back_svg}<span>Back to app</span></a>'
         if has_active_profile
         else ""
     )
     body = f"""
     <header class="topbar" style="position:static;margin-bottom:4px;">
       <div class="brand">
-        <span class="brand-icon">{LOGO_SVG}</span>
         <span class="brand-wordmark">Pocksy<span class="brand-dot">.</span></span>
       </div>
       <div class="topbar-right" style="gap:10px;">
@@ -562,13 +560,19 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
     {err_html}
 
     <section class="onb-minimal" id="onbLanding">
-      <h1>{e(ui['onb_headline'])}</h1>
-      <p class="onb-audience">{e(ui['onb_audience'])}</p>
-      <div class="onb-actions">
-        <button type="button" id="startFreshBtn" class="btn-primary">{e(ui['onb_start_fresh'])}</button>
-        <form action="/demo/start" method="post" id="onbDemoForm">
-          <button type="submit" class="btn-secondary">{e(ui['onb_try_demo'])}</button>
-        </form>
+      <div class="onb-hero-center">
+        <span class="onb-mark-lg" aria-hidden="true">{LOGO_SVG}</span>
+        <h1>{e(ui['onb_headline'])}</h1>
+        <p class="onb-audience">{e(ui['onb_audience'])}</p>
+      </div>
+      <div class="onb-footer-cta">
+        <div class="onb-actions">
+          <button type="button" id="startFreshBtn" class="btn-primary">{e(ui['onb_start_fresh'])}</button>
+          <form action="/demo/start" method="post" id="onbDemoForm">
+            <button type="submit" class="btn-secondary">{e(ui['onb_try_demo'])}</button>
+          </form>
+        </div>
+        <p class="onb-note">No bank login needed. Your data stays in this browser.</p>
       </div>
     </section>
 
@@ -637,39 +641,35 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
               </label>
               <label class="opt-card">
                 <input type="radio" name="saving_style" value="balance_floor">
-                <span class="opt-copy"><span class="opt-title">Balance floor</span><span class="opt-desc">Keep at least ₹X untouched; spend the rest.</span></span>
+                <span class="opt-copy"><span class="opt-title">Balance floor</span><span class="opt-desc">Keep at least a set amount untouched; spend the rest</span></span>
                 <span class="opt-radio" aria-hidden="true"></span>
               </label>
             </div>
           </div>
-          <div class="field" style="margin-top:18px;">
+          <div class="field" style="margin-top:16px;">
             <span class="field-label" id="lbl_focus_q">{e(ui['onb_focus_label'])}</span>
-            <div class="opt-list" role="radiogroup" aria-labelledby="lbl_focus_q">
-              <label class="opt-card">
+            <div class="opt-grid-2" role="radiogroup" aria-labelledby="lbl_focus_q">
+              <label class="opt-card opt-card-compact">
                 <input type="radio" name="main_problem" value="Small daily spends" required>
                 <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_small'])}</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
               </label>
-              <label class="opt-card">
+              <label class="opt-card opt-card-compact">
                 <input type="radio" name="main_problem" value="Running short early">
                 <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_short'])}</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
               </label>
-              <label class="opt-card">
+              <label class="opt-card opt-card-compact">
                 <input type="radio" name="main_problem" value="Impulse buys">
                 <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_impulse'])}</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
               </label>
-              <label class="opt-card">
+              <label class="opt-card opt-card-compact">
                 <input type="radio" name="main_problem" value="Missing cash and UPI">
                 <span class="opt-copy"><span class="opt-title">{e(ui['onb_focus_missing'])}</span></span>
-                <span class="opt-radio" aria-hidden="true"></span>
               </label>
             </div>
           </div>
-          <div class="field" style="margin-top:18px;">
+          <div class="field" style="margin-top:16px;">
             <label for="resolution_text">{e(ui['onb_resolution_label'])}</label>
-            <input id="resolution_text" name="resolution_text" type="text" placeholder="End each month with ₹3,000 left" required>
+            <input id="resolution_text" name="resolution_text" type="text" placeholder="e.g. Keep weekend spends under ₹500" required>
           </div>
           <div class="wiz-footer">
             <button type="button" class="btn-primary" data-wiz-next>{e(ui['onb_continue'])}</button>
@@ -681,6 +681,7 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
           <p class="wiz-sub">{e(ui['onb_step3_sub'])}</p>
           <div class="field" style="margin-top:0;">
             <span class="field-label">Where is your money right now?</span>
+            <div class="micro" style="margin:-2px 0 8px;">Spending accounts only — skip long-term savings.</div>
             <input id="starting_balance" name="starting_balance" type="hidden" value="">
             <input id="accounts_json" name="accounts_json" type="hidden" value="">
             <div id="onbAccountsList" class="onb-accounts-list">
@@ -747,7 +748,7 @@ async def onboarding_page(request: Request, err: str = "", step: str = "") -> HT
               </div>
               <div>
                 <label for="save_first_pct">{e(ui['onb_sf_pct_label'])}</label>
-                <input id="save_first_pct" name="save_first_pct" type="number" min="0" max="90" value="0" placeholder="20">
+                <input id="save_first_pct" name="save_first_pct" type="number" min="0" max="90" value="" placeholder="20">
               </div>
             </div>
           </div>
@@ -835,7 +836,7 @@ async def submit_onboarding(
     cycle_cap: str = Form(default="0"),
     cycle_cap_buffer_pct: int = Form(default=10),
     save_first_target: str = Form(default="0"),
-    save_first_pct: int = Form(default=0),
+    save_first_pct: str = Form(default="0"),
     balance_floor: str = Form(default="0"),
     budget_period: str = Form(default="daily"),
     set_aside: str = Form(default="0"),
@@ -889,7 +890,7 @@ async def submit_onboarding(
     cap_paise = parse_inr_to_paise(cycle_cap) or 0
     buf_pct = max(0, min(50, int(cycle_cap_buffer_pct or 10)))
     sf_target_paise = parse_inr_to_paise(save_first_target) or 0
-    sf_pct = max(0, min(90, int(save_first_pct or 0)))
+    sf_pct = max(0, min(90, int(save_first_pct.strip() or "0"))) if save_first_pct.strip().isdigit() else 0
     bal_floor_paise = parse_inr_to_paise(balance_floor) or 0
     norm_period = normalize_budget_period(budget_period)
 

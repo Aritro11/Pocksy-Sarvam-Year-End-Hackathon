@@ -49,6 +49,7 @@ from app.routes.common import (
     back_topbar,
     client_ip,
     get_session_profile,
+    is_https_request,
     sarvam_configured,
     topbar,
     user_avatar_link,
@@ -276,10 +277,28 @@ def _render_pip_workspace(
         </button>
       </div>"""
 
-    prompts_strip_html = f"""
+    dynamic_suggestions: list[str] = []
+    if last_asst_idx >= 0:
+        last_m = messages[last_asst_idx]
+        if "suggestions_json" in last_m.keys() and last_m["suggestions_json"]:
+            try:
+                parsed_s = json.loads(str(last_m["suggestions_json"]))
+                if isinstance(parsed_s, list):
+                    dynamic_suggestions = [str(s).strip()[:48] for s in parsed_s if str(s).strip()][:3]
+            except (json.JSONDecodeError, TypeError):
+                dynamic_suggestions = []
+
+    if dynamic_suggestions:
+        dyn_btns = "".join(
+            f'<button type="button" class="prompt-card" data-q="{e(s)}"{dis_attr}><span class="prompt-card-title">{e(s)}</span></button>'
+            for s in dynamic_suggestions
+        )
+        prompts_strip_html = f'<div class="pip-prompts inline-strip">{dyn_btns}</div>'
+    else:
+        prompts_strip_html = f"""
       <div class="pip-prompts inline-strip">
-        <button type="button" class="prompt-card" data-q="How is my Safe today, limit, and goal pace looking?"{dis_attr}>
-          <span class="prompt-card-title">Today &amp; goals</span>
+        <button type="button" class="prompt-card" data-q="What patterns do you see in my spending?"{dis_attr}>
+          <span class="prompt-card-title">Spending patterns</span>
         </button>
         <button type="button" class="prompt-card" data-q="Can I buy ₹1,500 headphones today?"{dis_attr}>
           <span class="prompt-card-title">Test ₹1,500 buy</span>
@@ -287,8 +306,8 @@ def _render_pip_workspace(
         <button type="button" class="prompt-card" data-q="Log ₹40 chai in Food today"{dis_attr}>
           <span class="prompt-card-title">Log ₹40 chai</span>
         </button>
-        <button type="button" class="prompt-card" data-q="Check my unpaid bills, leaks, and active promise"{dis_attr}>
-          <span class="prompt-card-title">Bills &amp; promise</span>
+        <button type="button" class="prompt-card" data-q="Check my accounts, dues, and upcoming bills"{dis_attr}>
+          <span class="prompt-card-title">Accounts &amp; dues</span>
         </button>
       </div>"""
 
@@ -499,7 +518,7 @@ def _render_pip_workspace(
     )
 
 
-def _set_flash_cookie(resp: RedirectResponse, text: str) -> RedirectResponse:
+def _set_flash_cookie(resp: RedirectResponse, text: str, request: Request | None = None) -> RedirectResponse:
     from urllib.parse import quote as _quote
 
     resp.set_cookie(
@@ -507,6 +526,7 @@ def _set_flash_cookie(resp: RedirectResponse, text: str) -> RedirectResponse:
         _quote(text[:200]),
         max_age=30,
         httponly=True,
+        secure=is_https_request(request) if request is not None else False,
         samesite="lax",
         path="/ask",
     )
@@ -514,18 +534,19 @@ def _set_flash_cookie(resp: RedirectResponse, text: str) -> RedirectResponse:
 
 
 @router.get("/ask", response_class=HTMLResponse)
-async def ask_page(request: Request, thread: str = "") -> HTMLResponse:
+async def ask_page(request: Request, thread: str = "", q: str = "") -> HTMLResponse:
     from urllib.parse import unquote as _unquote
 
     raw_flash = request.cookies.get("pocksy_pip_flash", "")
     notice = _unquote(raw_flash) if raw_flash else ""
+    prefill = q.strip()[:300]
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         lang = get_active_display_lang(conn, profile, session_token=token)
         ui = get_ui_strings(conn, lang)
-        resp = _render_pip_workspace(conn, profile, lang, ui, notice=notice, thread_id=thread or None)
+        resp = _render_pip_workspace(conn, profile, lang, ui, notice=notice, prefill=prefill, thread_id=thread or None)
     if raw_flash:
         resp.delete_cookie("pocksy_pip_flash", path="/ask")
     return resp
@@ -559,7 +580,8 @@ async def ask_submit(request: Request, question: str = Form(...), thread_id: str
         res = await run_pip_turn(conn, profile, question, display_lang=lang, thread_id=thread_id or None)
         if not res.get("ok"):
             return _render_pip_workspace(conn, profile, lang, ui, error=str(res.get("error") or "Could not reply."), prefill=question, thread_id=thread_id or None)
-        return _render_pip_workspace(conn, profile, lang, ui, thread_id=thread_id or None)
+    dest = f"/ask?thread={thread_id.strip()}" if thread_id.strip() else "/ask"
+    return RedirectResponse(url=dest, status_code=303)
 
 
 @router.post("/ask/voice")
@@ -631,9 +653,9 @@ async def approve_action_route(request: Request, action_id: str, mode: str = For
             return RedirectResponse(url="/onboarding", status_code=303)
         res = approve_pending_action(conn, profile, action_id, always_allow=always)
     if not res.get("ok"):
-        return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), str(res.get("error") or "Could not approve"))
+        return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), str(res.get("error") or "Could not approve"), request)
     suffix = " (Always allow enabled)" if always else ""
-    return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), f"{res['summary']}{suffix}")
+    return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), f"{res['summary']}{suffix}", request)
 
 
 @router.post("/ask/actions/{action_id}/dismiss")
@@ -643,7 +665,7 @@ async def dismiss_action_route(request: Request, action_id: str) -> RedirectResp
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
         dismiss_pending_action(conn, profile, action_id)
-    return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), "Action dismissed")
+    return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), "Action dismissed", request)
 
 
 @router.post("/ask/clear")
@@ -657,10 +679,10 @@ async def clear_chat_route(request: Request, thread_id: str = Form(default="")) 
             conn.execute("DELETE FROM agent_messages WHERE profile_id = ? AND thread_id = ?", (pid, thread_id.strip()))
             conn.execute("UPDATE agent_threads SET title = 'New chat', updated_at = ? WHERE id = ? AND profile_id = ?", (_now_iso(), thread_id.strip(), pid))
             conn.commit()
-            return _set_flash_cookie(RedirectResponse(url=f"/ask?thread={thread_id.strip()}", status_code=303), "Chat cleared")
+            return _set_flash_cookie(RedirectResponse(url=f"/ask?thread={thread_id.strip()}", status_code=303), "Chat cleared", request)
         conn.execute("DELETE FROM agent_messages WHERE profile_id = ?", (pid,))
         conn.commit()
-        return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), "Chat cleared")
+        return _set_flash_cookie(RedirectResponse(url="/ask", status_code=303), "Chat cleared", request)
 
 
 @router.get("/ask/settings", response_class=HTMLResponse)

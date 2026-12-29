@@ -110,13 +110,18 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
         )
         toggle_act = "resume" if g_status == "paused" else "pause"
         toggle_lbl = "Resume" if g_status == "paused" else "Pause"
+        paused_txt = (
+            f" · Paused (keeps {format_inr(int(g['saved_paise']))} reserved)"
+            if g_status == "paused" and int(g["saved_paise"]) > 0
+            else (" · Paused" if g_status == "paused" else "")
+        )
         goal_items_html.append(
             f"""<div class="open-row">
               <div class="open-row-top">
                 <span><strong>{e(g['name'])}</strong> <span class="pill {prio_cls}">{e(str(g['priority']).capitalize())}</span></span>
                 <span class="num" style="font-weight:600;">{e(format_inr(int(g['saved_paise'])))} / {e(format_inr(int(g['target_paise'])))}</span>
               </div>
-              <div class="micro">{e(kind_lbl)}{e(due_txt)}{e(req_txt)}{' · Paused' if g_status == 'paused' else ''}</div>
+              <div class="micro">{e(kind_lbl)}{e(due_txt)}{e(req_txt)}{e(paused_txt)}</div>
               <div class="cmp-track" style="margin:6px 0;height:6px;"><div class="cmp-bar pos" style="width:{int(g['percent'])}%"></div></div>
               <div class="chip-row">
                 {fund_btn}
@@ -450,12 +455,6 @@ async def plan_page(request: Request, tab: str = "goals", msg: str = "") -> HTML
       </div>
       <div class="rec-card-list">{bills_html}</div>
       {add_bill_toggle}
-    </div>
-
-    <div class="plan-util-links">
-      <a href="/buy" class="plan-util-link">Buy? calculator</a>
-      <span class="plan-util-dot" aria-hidden="true">·</span>
-      <a href="/ask" class="plan-util-link">Ask Pip</a>
     </div>
     """
     return render_page(

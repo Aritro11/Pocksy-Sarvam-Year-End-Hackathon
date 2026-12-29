@@ -117,7 +117,21 @@ async def logs_page(request: Request, q: str = "") -> HTMLResponse:
                     <div class="{amt_cls}">{e(amt_txt)}</div>
                   </div>
                 </a>"""
-            day_total_html = f'<div class="logs-day-total">{e(format_inr(day_spent))}</div>' if day_spent > 0 else '<div class="logs-day-total muted">Transfer</div>'
+            if day_spent > 0:
+                day_total_html = f'<div class="logs-day-total">{e(format_inr(day_spent))}</div>'
+            else:
+                kinds = {str(r["kind"]) for r in day_rows}
+                if kinds == {"income"}:
+                    dlbl = "Income"
+                elif kinds == {"bill_payment"}:
+                    dlbl = "Bill payment"
+                elif kinds == {"pocket_topup"}:
+                    dlbl = "Top-up"
+                elif kinds == {"card_payment"}:
+                    dlbl = "Card payment"
+                else:
+                    dlbl = "Transfer"
+                day_total_html = f'<div class="logs-day-total muted">{dlbl}</div>'
             day_blocks.append(
                 f"""<div class="logs-day-grid">
                   <div class="logs-day-rail">

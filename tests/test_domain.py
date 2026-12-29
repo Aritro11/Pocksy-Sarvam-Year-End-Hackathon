@@ -469,3 +469,152 @@ def test_phase3c_proactive_priority_guards_and_frequent_chips() -> None:
 
     chips = get_frequent_spend_chips(txs)
     assert len(chips) == 1 and chips[0]["payee"] == "Chai" and chips[0]["amount_label"] == "₹20" and chips[0]["count"] == 3
+
+
+def test_slice_sbi_parsing_interest_aggregation_and_pdf_preflight() -> None:
+    import io
+    from pypdf import PdfWriter
+    from app.domain.daily_budget import DailyBudgetView
+    from app.domain.insights import TxFact
+    from app.domain.parsing import (
+        aggregate_interest_rows,
+        clean_statement_payee,
+        parse_receipt_datetime_checked,
+    )
+    from app.domain.pdf_preflight import inspect_and_prepare_pdf
+    from app.domain.proactive import evaluate_proactive_cards
+
+    # Slice date formats (ASCII & curly apostrophe)
+    dt1, fb1 = parse_receipt_datetime_checked("05 Dec '26", fallback_date_iso="2026-12-29")
+    dt2, fb2 = parse_receipt_datetime_checked("17 Dec \u201926", fallback_date_iso="2026-12-29")
+    assert dt1 == "2026-12-05" and fb1 is False
+    assert dt2 == "2026-12-17" and fb2 is False
+
+    # Payee cleanup for Slice & SBI narrations
+    assert clean_statement_payee("UPI-Debit-986569011433-Amazon Pay on Delivery-RATN000RAPL") == "Amazon Pay on Delivery"
+    assert clean_statement_payee("WDL TFR UPI/DR/609953487966/SANJAM DAS/IBKL/7989158020/Mi") == "SANJAM DAS"
+    assert clean_statement_payee("Fund Transfer-Credit-REF 635800059293-slice small finance bank-NESF-XXXXXXXXXXXX") == "Fund transfer (slice small finance bank)"
+
+    # Option A interest aggregation preserves exact paise sum
+    rows = [
+        {"date_iso": "2026-12-05", "amount_paise": 600000, "direction": "credit", "payee": "ARITRO HALDER", "raw_note": "UPI-Credit"},
+        {"date_iso": "2026-12-06", "amount_paise": 99, "direction": "credit", "payee": "Interest Cr. for 05-Dec-2026", "raw_note": "Interest Cr. for 05-Dec-2026"},
+        {"date_iso": "2026-12-07", "amount_paise": 99, "direction": "credit", "payee": "Interest Cr. for 06-Dec-2026", "raw_note": "Interest Cr. for 06-Dec-2026"},
+        {"date_iso": "2026-12-08", "amount_paise": 99, "direction": "credit", "payee": "Interest Cr. for 07-Dec-2026", "raw_note": "Interest Cr. for 07-Dec-2026"},
+    ]
+    agg = aggregate_interest_rows(rows)
+    assert len(agg) == 2
+    int_row = next(r for r in agg if r.get("is_interest_summary"))
+    assert int_row["payee"] == "Interest earned (Dec 2026)"
+    assert int_row["amount_paise"] == 297
+    assert int_row["category"] == "Income"
+    assert int_row["summary_count"] == 3
+    assert len(int_row["interest_breakdown"]) == 3
+
+    # PDF pre-flight: non-PDF rejected
+    assert inspect_and_prepare_pdf(b"not-a-pdf")["ok"] is False
+
+    # PDF pre-flight: encrypted PDF prompts for password & unlocks in memory
+    w = PdfWriter()
+    w.add_blank_page(width=200, height=200)
+    w.encrypt("secret123")
+    buf = io.BytesIO()
+    w.write(buf)
+    enc_bytes = buf.getvalue()
+    no_pwd = inspect_and_prepare_pdf(enc_bytes)
+    assert no_pwd["ok"] is False and no_pwd["needs_password"] is True and no_pwd["wrong_password"] is False
+    bad_pwd = inspect_and_prepare_pdf(enc_bytes, password="wrong")
+    assert bad_pwd["ok"] is False and bad_pwd["needs_password"] is True and bad_pwd["wrong_password"] is True
+    good_pwd = inspect_and_prepare_pdf(enc_bytes, password="secret123")
+    assert good_pwd["ok"] is True and good_pwd["is_encrypted_originally"] is True and good_pwd["total_pages"] == 1
+
+    # PDF pre-flight: >10 pages asks for range & slices properly
+    w2 = PdfWriter()
+    for _ in range(12):
+        w2.add_blank_page(width=200, height=200)
+    buf2 = io.BytesIO()
+    w2.write(buf2)
+    big_pdf = buf2.getvalue()
+    need_rng = inspect_and_prepare_pdf(big_pdf, max_pages=10)
+    assert need_rng["ok"] is False and need_rng["needs_page_range"] is True and need_rng["total_pages"] == 12
+    sliced = inspect_and_prepare_pdf(big_pdf, page_start=11, page_end=12, max_pages=10)
+    assert sliced["ok"] is True and sliced["selected_count"] == 2
+
+    # Proactive balance reminder interval (default 30 days)
+    txs = [
+        TxFact(id="1", date_iso="2026-12-25", amount_paise=2000, direction="debit", kind="expense", payee="Chai", category="Food"),
+        TxFact(id="2", date_iso="2026-12-26", amount_paise=2000, direction="debit", kind="expense", payee="Tea", category="Food"),
+        TxFact(id="3", date_iso="2026-12-27", amount_paise=2000, direction="debit", kind="expense", payee="Snack", category="Food"),
+    ]
+    snap_10d = {
+        "view": DailyBudgetView(opening_allowed_paise=50000, spent_today_paise=0, remaining_today_paise=50000, is_over=False, tomorrow_preview_paise=50000, days_remaining=10, pool_paise=500000),
+        "cash_pool_paise": 500000,
+        "cashflow_shape": "fixed_periodic",
+        "cap_active": False,
+        "oldest_balance_age_days": 10,
+        "goals_plan": {"goals": [], "shortfall_per_day_paise": 0},
+    }
+    res_30 = evaluate_proactive_cards(
+        snap=snap_10d, txs=txs, bills=[], active_promise=None, promise_eval=None,
+        accounted={"status": "verified", "gap_paise": 0}, main_problem="Small daily spends",
+        today_date_iso="2026-12-27", balance_check_interval_days=30,
+    )
+    assert res_30["reconcile_card"] is None
+
+    res_7 = evaluate_proactive_cards(
+        snap=snap_10d, txs=txs, bills=[], active_promise=None, promise_eval=None,
+        accounted={"status": "verified", "gap_paise": 0}, main_problem="Small daily spends",
+        today_date_iso="2026-12-27", balance_check_interval_days=7,
+    )
+    assert res_7["reconcile_card"] is not None and res_7["reconcile_card"]["rule_key"] == "stale_balance_check"
+
+
+def test_analyze_spending_patterns_exact_math_and_regret() -> None:
+    from app.domain.insights import TxFact, analyze_spending_patterns
+
+    txs = [
+        # Current 30d window (2026-12-01..2026-12-29)
+        TxFact(id="t1", date_iso="2026-12-24", amount_paise=111000, direction="debit", kind="expense", payee="LIFE STY", category="Shopping", worth_it_rating=4),
+        TxFact(id="t2", date_iso="2026-12-28", amount_paise=15000, direction="debit", kind="expense", payee="Swiggy", category="Food", tx_time_hhmm="23:15", worth_it_rating=2, worth_it_note="Late craving"),
+        TxFact(id="t3", date_iso="2026-12-27", amount_paise=15000, direction="debit", kind="expense", payee="Swiggy", category="Food", tx_time_hhmm="22:40", worth_it_rating=1, worth_it_note="Cold food"),
+        TxFact(id="t4", date_iso="2026-12-26", amount_paise=9000, direction="debit", kind="expense", payee="Chai", category="Food"),
+        # Previous 30d window (2026-11-01..2026-11-30)
+        TxFact(id="p1", date_iso="2026-11-15", amount_paise=100000, direction="debit", kind="expense", payee="Rent misc", category="Other"),
+    ]
+    res = analyze_spending_patterns(txs, days=30, today_date_iso="2026-12-29")
+    assert res["tx_count"] == 4
+    assert res["total_expense_paise"] == 150000
+    assert res["prev_total_expense"] == "₹1,000"
+    assert res["delta_pct"] == 50
+    assert res["top_spends"][0]["payee"] == "LIFE STY"
+    assert res["top_spends"][0]["share_pct"] == 74
+    assert res["small_spends_under_200"]["count"] == 3
+    assert res["late_night"]["count"] == 2
+    assert res["repeat_merchants"][0]["payee"] == "Swiggy"
+    assert res["repeat_merchants"][0]["count"] == 2
+    assert res["satisfaction"]["low_rated_count"] == 2
+    assert res["satisfaction"]["top_regret_category"] == "Food"
+    assert res["satisfaction"]["low_rated_late_night_count"] == 2
+    assert len(res["highlights"]) >= 2
+
+
+def test_d11_unsigned_csv_and_d13_slice_payee() -> None:
+    from app.domain.parsing import clean_statement_payee
+    from app.services import parse_csv_statement
+
+    # D-13: hyphenated Slice merchant names preserved, trailing metadata stripped
+    assert clean_statement_payee("UPI-Debit-986569011433-Swiggy-Instamart-order") == "Swiggy Instamart"
+    assert clean_statement_payee("UPI-Debit-986569011433-Amazon Pay on Delivery-payment") == "Amazon Pay on Delivery"
+    assert clean_statement_payee("UPI-Debit-986569011433-Zomato-Online-HDFC0001") == "Zomato Online"
+    assert clean_statement_payee("WDL TFR UPI/DR/609953487966/SANJAM DAS/IBKL/123") == "SANJAM DAS"
+
+    # D-11: unsigned single-column AMOUNT CSV infers credit keywords & marks direction_uncertain
+    csv_bytes = (
+        "Date,Description,Amount\n"
+        "2026-12-20,Salary credit Dec,50000\n"
+        "2026-12-21,Swiggy lunch,320\n"
+    ).encode("utf-8")
+    rows = parse_csv_statement(csv_bytes, fallback_date_iso="2026-12-29")
+    assert len(rows) == 2
+    assert rows[0]["direction"] == "credit" and rows[0]["direction_uncertain"] is True
+    assert rows[1]["direction"] == "debit" and rows[1]["direction_uncertain"] is True

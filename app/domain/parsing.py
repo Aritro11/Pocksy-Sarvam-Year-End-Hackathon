@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections import defaultdict
+from datetime import date, datetime
 import re
+from typing import Any
 
 _UTR_RE = re.compile(r"\b(\d{12})\b")
 _LAST4_RE = re.compile(r"(\d{4})\s*$")
@@ -33,6 +35,8 @@ _DATE_FORMATS = (
     "%d %b %Y, %I:%M %p",       # 24 Dec 2026, 5:04 PM / 14 Dec 2026, 12:41 pm
     "%I:%M %p, %d %b %Y",       # 02:28 PM, 25 Jul 2026
     "%d %b '%y, %I:%M %p",      # 19 Dec '26, 10:20 pm
+    "%d %b '%y",                 # 05 Dec '26 (Slice)
+    "%d %B '%y",                 # 05 December '26
     "%I:%M %p on %d %b %Y",     # 06:25 pm on 12 Dec 2026
     "%d %B %Y, %I:%M %p",
     "%d %b %Y %I:%M %p",
@@ -134,6 +138,7 @@ def parse_receipt_datetime_checked(raw: str | None, *, fallback_date_iso: str) -
     if not raw or not str(raw).strip():
         return (fallback_date_iso, True)
     cleaned = re.sub(r"\s+", " ", str(raw).strip())
+    cleaned = cleaned.replace("\u2019", "'").replace("\u2018", "'")
     cleaned = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", cleaned, flags=re.IGNORECASE)
     cleaned_upper = re.sub(r"\b(am|pm)\b", lambda m: m.group(1).upper(), cleaned, flags=re.IGNORECASE)
     # Strip trailing timezone Z or +05:30 on ISO timestamps
@@ -178,3 +183,121 @@ def extract_time_hhmm(raw: str | None) -> str | None:
     if 0 <= hh <= 23 and 0 <= mm <= 59:
         return f"{hh:02d}:{mm:02d}"
     return None
+
+
+_INTEREST_DESC_RE = re.compile(
+    r"\b(interest\s+cr\.?|interest\s+credit|interest\s+paid|int\.?\s*pd|savings\s+interest)\b",
+    re.IGNORECASE,
+)
+
+
+def is_interest_credit_row(description: str | None, direction: str) -> bool:
+    """Detect daily bank interest credit rows (e.g. Slice 'Interest Cr. for 05-Dec-2026')."""
+    if direction != "credit" or not description:
+        return False
+    return bool(_INTEREST_DESC_RE.search(description))
+
+
+def clean_statement_payee(description: str | None) -> str:
+    """Extract a readable merchant/payee name from common Slice & SBI UPI narrations."""
+    raw = re.sub(r"\s+", " ", str(description or "").strip())
+    if not raw:
+        return "Statement entry"
+    # SBI: WDL TFR UPI/DR/609953487966/SANJAM DAS/IBKL/...
+    m_sbi = re.search(r"UPI/(?:DR|CR)/\d{10,14}/([^/]+)", raw, re.IGNORECASE)
+    if m_sbi:
+        name = m_sbi.group(1).strip()
+        if name:
+            return name[:80]
+    # Slice: UPI-Debit-986569011433-Swiggy-Instamart-order / Amazon Pay on Delivery-...
+    m_slice = re.search(r"UPI-(?:Debit|Credit)-\d{10,14}-(.+)", raw, re.IGNORECASE)
+    if m_slice:
+        tail = m_slice.group(1).strip()
+        # Preserve hyphenated merchant names while stripping trailing noise/reference segments (D-13).
+        parts = [p.strip() for p in tail.split("-") if p.strip()]
+        kept: list[str] = []
+        for idx, p in enumerate(parts):
+            low = p.lower()
+            if idx > 0 and (
+                low in {"order", "payment", "pay", "txn", "transfer", "upi", "imps", "neft", "refund"}
+                or re.fullmatch(r"[a-z]{4}0[a-z0-9]{6}", low)
+                or re.fullmatch(r"(?:ref|utr|rrn)?\s*\d{6,}", low)
+                or re.fullmatch(r"(?:hdfc|icici|sbi|axis|kotak|yesb|utib|ibkl|paytm|slice)\w*", low)
+            ):
+                break
+            kept.append(p)
+        name = " ".join(kept).strip() if kept else (parts[0] if parts else "")
+        if name:
+            return name[:80]
+    # Slice Fund Transfer: Fund Transfer-Credit-REF 635800059293-slice small finance bank-...
+    m_ft = re.search(r"Fund\s+Transfer-(?:Credit|Debit)-REF\s+\w+-([^-]+)", raw, re.IGNORECASE)
+    if m_ft:
+        bank = m_ft.group(1).strip()
+        if bank:
+            return f"Fund transfer ({bank})"[:80]
+    return raw[:80]
+
+
+def aggregate_interest_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse daily bank interest credits within the same month into one Income row.
+
+    Preserves exact integer paise totals so statement reconciliation remains accurate,
+    while attaching `interest_breakdown` for expandable UI inspection before import.
+    """
+    regular: list[dict[str, Any]] = []
+    buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for row in rows:
+        desc = str(row.get("raw_note") or row.get("payee") or "")
+        direction = str(row.get("direction") or "debit")
+        if is_interest_credit_row(desc, direction):
+            dt_iso = str(row.get("date_iso") or "")
+            mk = dt_iso[:7] if len(dt_iso) >= 7 else "unknown"
+            buckets[mk].append(row)
+        else:
+            regular.append(row)
+
+    summaries: list[dict[str, Any]] = []
+    for mk, items in sorted(buckets.items()):
+        if len(items) == 1:
+            single = dict(items[0])
+            single["category"] = "Income"
+            single["kind"] = "income"
+            single["is_interest_summary"] = False
+            summaries.append(single)
+            continue
+        items_sorted = sorted(items, key=lambda r: str(r.get("date_iso") or ""))
+        total_paise = sum(int(r["amount_paise"]) for r in items_sorted)
+        last_date = str(items_sorted[-1].get("date_iso") or "")
+        first_date = str(items_sorted[0].get("date_iso") or "")
+        try:
+            m_label = date.fromisoformat(f"{mk}-01").strftime("%b %Y")
+        except ValueError:
+            m_label = mk
+        summaries.append(
+            {
+                "date_iso": last_date,
+                "amount_paise": total_paise,
+                "direction": "credit",
+                "payee": f"Interest earned ({m_label})",
+                "category": "Income",
+                "kind": "income",
+                "utr": None,
+                "raw_note": f"{len(items_sorted)} daily interest credits ({first_date} to {last_date})",
+                "date_fallback": False,
+                "is_interest_summary": True,
+                "summary_count": len(items_sorted),
+                "interest_breakdown": [
+                    {
+                        "date_iso": str(it.get("date_iso") or ""),
+                        "amount_paise": int(it["amount_paise"]),
+                        "description": str(it.get("raw_note") or it.get("payee") or ""),
+                    }
+                    for it in items_sorted
+                ],
+            }
+        )
+
+    combined = regular + summaries
+    combined.sort(key=lambda r: str(r.get("date_iso") or ""), reverse=True)
+    return combined

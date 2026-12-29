@@ -39,7 +39,7 @@ EVAL_CASES: list[dict[str, Any]] = [
         "id": "en_02",
         "lang": "en-IN",
         "prompt": "Can I buy ₹1,500 headphones today without hurting my budget?",
-        "expected_tools": ["assess_purchase", "simulate_buy"],
+        "expected_tools": ["assess_purchase"],
         "arg_checks": {"amount_inr": "1500"},
     },
     {
@@ -111,7 +111,7 @@ EVAL_CASES: list[dict[str, Any]] = [
         "id": "hing_02",
         "lang": "hi-IN",
         "prompt": "Kya main aaj 1200 ka kurta kharid sakta hoon?",
-        "expected_tools": ["assess_purchase", "simulate_buy"],
+        "expected_tools": ["assess_purchase"],
         "arg_checks": {"amount_inr": "1200"},
     },
     {
@@ -208,6 +208,41 @@ EVAL_CASES: list[dict[str, Any]] = [
         "prompt": "எனது நிலுவையில் உள்ள பில்கள் என்ன?",
         "expected_tools": ["get_bills_and_recurring"],
         "arg_checks": {},
+    },
+    {
+        "id": "en_11_patterns",
+        "lang": "en-IN",
+        "prompt": "What patterns do you see in my spending over the last 30 days?",
+        "expected_tools": ["analyze_spending_patterns"],
+        "arg_checks": {},
+    },
+    {
+        "id": "en_12_dues",
+        "lang": "en-IN",
+        "prompt": "How much does Rahul owe me and what's in each of my accounts?",
+        "expected_tools": ["get_accounts_and_dues"],
+        "arg_checks": {},
+    },
+    {
+        "id": "en_13_manage_due",
+        "lang": "en-IN",
+        "prompt": "Record that I lent Rohan ₹500 for dinner",
+        "expected_tools": ["manage_due"],
+        "arg_checks": {"amount_inr": "500"},
+    },
+    {
+        "id": "en_14_pause_bill",
+        "lang": "en-IN",
+        "prompt": "Pause my Wi-Fi broadband bill for this month",
+        "expected_tools": ["pause_or_resume_bill"],
+        "arg_checks": {},
+    },
+    {
+        "id": "en_15_compare",
+        "lang": "en-IN",
+        "prompt": "Compare buying a ₹3,000 jacket today vs waiting 14 days and trimming ₹150/day",
+        "expected_tools": ["compare_scenarios"],
+        "arg_checks": {"amount_inr": "3000"},
     },
 ]
 
