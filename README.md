@@ -1,102 +1,200 @@
-# Pocksy
+<div align="center">
 
-**A smarter way of managing finance pockets.**  
+<h1>Pocksy.</h1>
+<h3>Your everyday money in one pocket.</h3>
+<p>Know what you can spend, stay true to your savings goals, and make more thoughtful money decisions with Pip, your personal finance coach.</p>
 
-Mobile-first PWA built with Python, FastAPI, SQLite, and Sarvam AI for Track 3 (*Save More Money*) of the Sarvam Year-End Hackathon. It helps people track spending, stick to savings promises, and make calmer day-to-day money decisions.
+<p>
+  <a href="https://pocksy.duckdns.org"><strong>Live Demo</strong></a>
+  &nbsp;&middot;&nbsp;
+  Sarvam Year-End Hackathon &mdash; Track 3 (Save More Money)
+</p>
 
->**Live demo:** https://pocksy.duckdns.org 
----
+<br />
 
-## Key Features
+<img src="docs/images/hero-banner.png" alt="Pocksy Home dashboard and Pip personal finance coach" width="860" />
 
-### Tailored logic for different income streams
-Whether you get a regular salary, earn unpredictably from freelance work, or have a mix of both, Pocksy adjusts its budget math to match. If money arrives on a set date, it spreads what you have until the next payday; if your income is uneven, it helps you stretch your current cash over as many days as you choose. You can also save the way you prefer — put money aside first and spend what is left, or set one overall spending limit (including bills) and stay under it.
-
-### Quick voice-based logging
-Tap the center **Speak** button from any screen to record in any of 11 Indian languages or mixed English, with automatic language detection and no extra dropdowns. Pocksy extracts each item and shows an editable preview before anything hits the ledger.
-
-### Personal agent (Pip)
-Pip is a minimal chat coach that supports both text and voice, remembers durable preferences, and can read, log, edit, or delete single entries. Users can control access to sensitive data with layered permissions, approve or reject agent actions, and audit every action in a simple or detailed/JSON activity log. Users can also use Pip for planning a big purchase and for general personal finance advice.
-
-### Promises, goals & reminders
-Set structured promises (category limits, count limits with retry-before-ease step-down, staying under budget, savings targets, or daily habits) and mark surprise expenses as `One-off` so they skip habit rules while still updating real balances. Manage multiple savings goals and planned buys at once, and get calm, rule-based Home reminders with a 7-day snooze and one-tap repeat chips.
-
-### Before you buy & Worth it? insights
-Test any purchase against today's budget, tomorrow's estimate, bills, and savings goals before paying, then choose **Buy**, **Wait** (revisit in 2 days), or **Skip**. Tag past spends as worth it or not to surface leaks, spot repeat bills, and check spending pace over time.
-
-### Receipts, statements & 11 languages
-Scan UPI screenshots or PDFs (verified on Navi, PhonePe, Google Pay, Paytm, and Slice; upload fallback for BHIM) or import per-account CSV/PDF bank statements from **Review → Balances** using hybrid `pypdf` pre-flight (in-memory password unlock, page slicing, scanned check), Sarvam Document AI extraction, monthly interest aggregation, keyword auto-categorization, and exact duplicate merging. Full-app translation covers 11 Indian languages (including Urdu RTL), backed by a shared global SQLite cache, curated core finance glossaries, and numeric-parity guards.
+</div>
 
 ---
 
-## Sarvam Products Used
+## How Pocksy works
 
-Internal model names are kept in documentation and code; the user-facing UI stays plain and jargon-free.
+Pocksy is built around a simple idea: managing money should help you make better decisions **today**, not just analyse what happened yesterday.
 
-| Product | Role in Pocksy | Guardrail |
-| :--- | :--- | :--- |
-| **Document AI** | Extracts receipt fields with confidence scores and multi-page PDF bank statements. | Checks statement totals (`opening + credits − debits = closing`); stages low-confidence/pending receipts for confirmation. |
-| **Saaras v4** | Transcribes voice logs and voice questions with automatic language detection. | Stages parsed items for review before saving. |
-| **Sarvam 105B** | Parses typed/voice entries into structured items and powers Pip's multi-step tool calling. | Never computes rupee math itself; all numbers come from deterministic Python tools. |
-| **Mayura & Sarvam Translate** | Translates UI copy across 11 languages (`formal` mode for native script; `sarvam-translate:v1` for Urdu/Odia/long text). | Global first-write-wins SQLite cache, `{placeholder}` validation, brand-term glossary, and skips `₹`+digit strings so amounts never change. |
-| **Bulbul v4-flash** | Reads the daily brief and Pip replies aloud in 10 Indic languages and English. | Shows an honest text-only notice for Urdu (`ur-IN`), which is not supported by TTS. |
-| **Sarvam Prism** | Assists merchant category triage and near-miss duplicate/self-transfer hints. | Never used in `Buy?`, balances, or financial advice; never auto-merges without user confirmation. |
+Instead of treating tracking as an isolated bookkeeping exercise, Pocksy connects spending limits, savings commitments, upcoming bills, and conversational guidance into one everyday flow:
 
-### Pip Tool-Calling Evaluation
+1. **Capture** — Record spending through voice, text, UPI receipts, or bank statement imports.
+2. **Understand** — See account balances, spending patterns, and upcoming obligations in one place.
+3. **Plan** — Set spending limits, savings goals, recurring bills, and weekly money promises.
+4. **Decide** — Test purchases with **Before you buy** and ask **Pip** for guidance grounded in your real numbers.
 
-Tested against live `sarvam-105b` (`temperature=0.2`, `reasoning_effort="low"`, `max_tokens=3000`, `tool_choice="auto"`) across **30 requests** in 5 languages (`en`: 15, `hing`: 5, `hi`: 4, `bn`: 3, `ta`: 3) covering reads, writes, purchase checks, spending patterns, dues, bill pause/resume, scenario comparison, and safety refusals (`scripts/eval_pip_tools.py`).
+---
 
-- **Latest live run result (2026-12-29):** **`30/30 (100.0%)`** (`en`: 15/15, `hing`: 5/5, `hi`: 4/4, `bn`: 3/3, `ta`: 3/3).
-- Re-run anytime:
+## What problem it solves
+
+Most expense trackers only tell you where your money *went* last month. That rarely helps when you are deciding whether to spend today.
+
+- **Unclear spending boundaries:** With a fixed salary, allowance, or irregular income, it is hard to know what is actually safe to spend without dipping into upcoming bills or savings.
+- **Fragmented tracking:** Everyday spending splits across UPI apps, cash, receipts, and bank statements, making manual logging easy to abandon.
+- **Hard-to-maintain commitments:** Savings goals and spending limits are easy to set, but difficult to keep consistently without ongoing visibility and feedback.
+
+Built for students, salaried earners, and freelancers in India who want a calm daily guide instead of a spreadsheet.
+
+---
+
+## What makes it different
+
+- **Adapts to how you earn:** Handles fixed salaries, irregular freelance inflows, and mixed income, with both *save-first* and *overall spending cap* styles.
+- **Quick voice logging:** Tap the centre **Speak** button from any screen in any of 11 languages (English + 10 Indian languages). Pocksy stages extracted items for confirmation before saving them to your records.
+- **Before you buy:** Check whether a purchase fits your current spending capacity without compromising upcoming bills or savings goals. Choose **Buy**, **Wait** (revisit in two days), or **Skip**.
+- **Bank statement import:** Import CSV or PDF statements directly under each account in **Review → Balances**. Pocksy extracts transactions, cleans merchant names, categorises spending, reconciles balances, and helps detect and merge duplicate entries.
+- **Permissioned AI coach (Pip):** Pip's agent workflow lets it inspect records, manage transactions, track dues, compare scenarios, and identify patterns in your financial behaviour. You control its access, approve sensitive actions, and review every tool call in an activity log.
+- **11 supported languages, including Urdu (RTL):** Full-app translation with curated finance glossaries, numeric-parity checks so amounts never drift, and spoken daily briefs in 10 languages (Urdu is text-only).
+
+---
+
+## App Walkthrough
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/Landing.jpeg" alt="Pocksy onboarding landing screen" width="280" /><br />
+      <strong>Onboarding</strong><br />
+      <sub>No bank login required; start with a live demo or your own profile.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/Quick%20Voice%20Logging.jpeg" alt="Quick voice logging bottom sheet" width="280" /><br />
+      <strong>Quick voice logging</strong><br />
+      <sub>Auto-detects 11 languages from the centre Speak button on any screen.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/Transactions.jpeg" alt="Transactions history screen" width="280" /><br />
+      <strong>Transactions</strong><br />
+      <sub>Daily grouping, search, and category icons across accounts.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/Account%20Balances.jpeg" alt="Account balances and statement import screen" width="280" /><br />
+      <strong>Balances &amp; statement import</strong><br />
+      <sub>Per-account reconciliation with direct CSV/PDF import triggers.</sub>
+    </td>
+  </tr>
+</table>
+
+</div>
+
+---
+
+## Architecture
+
+Pocksy uses server-rendered HTML, vanilla CSS/JS, FastAPI, and SQLite (WAL mode) — no frontend framework or build step.
+
+```mermaid
+flowchart TB
+    subgraph Client["Client (Browser / Installable PWA)"]
+        UI["HTML / CSS / JS + Audio Capture"]
+    end
+
+    subgraph Server["Backend (FastAPI + Caddy in prod)"]
+        R["HTTP Routers & Middleware (CSRF Origin check, i18n)"]
+        Svc["Extraction & Agent Services (Pip 30 tools, pypdf pre-flight)"]
+    end
+
+    subgraph Core["Deterministic Domain Layer"]
+        D["Python Budget & Rules Engine (integer-paise arithmetic)"]
+    end
+
+    subgraph Data["Server-side Persistence"]
+        DB[("SQLite (WAL mode)")]
+        FS["Uploads Dir (receipts)"]
+    end
+
+    subgraph External["External AI (Sarvam APIs)"]
+        S["Document AI · Saaras v4 · Sarvam 105B · Mayura / Translate · Bulbul v4-flash · Prism"]
+    end
+
+    UI -->|"HTML / Form / Audio / Files"| R
+    R --> Svc
+    R --> D
+    Svc --> D
+    Svc <-->|"HTTPS API"| S
+    D --> DB
+    Svc --> DB
+    Svc --> FS
+```
+
+### Sarvam AI Stack
+
+| Product / Model | Role in Pocksy |
+| :--- | :--- |
+| **Document AI** | Extracts receipt fields (with confidence scores) and multi-page PDF bank statements. |
+| **Saaras v4** | Transcribes voice logs and voice questions with automatic language detection. |
+| **Sarvam 105B** | Parses typed/voice entries into structured items and powers Pip's 30-tool agent workflow. |
+| **Mayura** & **Sarvam Translate** | Translates UI copy across 11 languages (`ur-IN` and text `>950` chars use `sarvam-translate:v1`; others use `mayura:v1`). |
+| **Bulbul v4-flash** | Reads daily briefs and Pip answers aloud in 10 languages. |
+| **Sarvam Prism** | Assists merchant category triage and near-miss duplicate/self-transfer hints. |
+
+Sarvam's language and speech models form a central part of Pocksy's interaction layer, allowing users to capture financial activity through natural speech, interact with Pip, and access spoken financial summaries across supported Indian languages.
+
+### Testing and Evaluation
+
+- **Automated test suite:** 53 passing tests covering integer-paise arithmetic, application workflows, and selected safety guards.
+- **Pip tool-calling evaluation:** 30 passing cases across five language categories (`en`, `hing`, `hi`, `bn`, `ta`) against live `sarvam-105b` (`temperature=0.2`, `reasoning_effort="low"`).
 
 ```bash
 uv run python scripts/eval_pip_tools.py --dry-run
 uv run python scripts/eval_pip_tools.py --live
-uv run python scripts/eval_pip_tools.py --live --no-reasoning
 ```
+
+### Known limitations
+
+- No live bank connectivity or Account Aggregator integration; balances are updated through manual edits and statement imports.
+- Spoken Urdu summaries are unavailable because the current Bulbul integration does not support the required TTS output.
+- Some server-generated summary fragments still appear in English inside non-English views.
+- PDF password unlocking happens in memory per upload; passwords are never stored.
 
 ---
 
-## Installation
+## Setup
 
-Requires Python `3.11+` and [`uv`](https://docs.astral.sh/uv/) (or Docker for containerized deployment).
+Requires Python `3.11+` and [`uv`](https://docs.astral.sh/uv/) (or Docker).
 
-### 1. Clone & configure
+### Local development
 
 ```bash
 git clone https://github.com/Aritro11/Pocksy-Sarvam-Year-End-Hackathon.git
 cd Pocksy-Sarvam-Year-End-Hackathon
-git pull origin main  # to fetch latest updates later
 uv sync
 cp .env.example .env.local
 ```
 
-Set `SARVAM_API_KEY` in `.env.local`. Localhost (`127.0.0.1`, `::1`) has no daily AI call cap during dev; non-local IPs default to `50/day` (`POCKSY_DAILY_IP_LIMIT`).
-
-### 2. Run in your browser
+Add your `SARVAM_API_KEY` to `.env.local`. Pocksy's own IP-based application rate limit has no cap on localhost during development; non-local IPs default to `50/day` via `POCKSY_DAILY_IP_LIMIT` (this is separate from any quotas or rate limits imposed by Sarvam's API).
 
 ```bash
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000`. Run the automated test suite (`53 passed`) with:
+Open `http://127.0.0.1:8000`. Run tests with:
 
 ```bash
 uv run pytest -q
 ```
 
-### 3. Run on mobile (PWA & Share Target)
+### Mobile PWA preview (HTTPS)
 
-- **Same Wi-Fi (quick preview):** bind `--host 0.0.0.0 --port 8000` and open `http://<your-lan-ip>:8000` on your phone.
-- **Full PWA install + Android Share Target (requires HTTPS):**
+For home-screen install and Android Share Target, expose your local server over HTTPS:
 
 ```bash
 cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
-Open the generated `https://*.trycloudflare.com` URL on mobile, then tap **Add to Home screen**.
+### Docker Compose
 
-### 4. Docker Compose (optional)
+Runs as a non-root container behind Caddy 2 with automatic TLS, `zstd`/`gzip`, and a `12MB` request body limit.
 
 ```bash
 cp .env.example .env
@@ -106,10 +204,31 @@ docker compose up -d --build
 
 ---
 
-## Privacy
+## Privacy & Security
 
-- Local SQLite databases (`data/pocksy.db`) and uploaded receipts under `data/` are git-ignored.
-- Profiles are linked to the browser session cookie; users can export their data as JSON or CSV, manage accounts, or permanently delete all data from `/settings`.
-- The built-in sample receipt (`app/static/sample-receipt.png`) is synthetic and contains no personal data.
-- Receipt debug JSON redacts presigned URLs and credential metadata.
-- Pocksy and Pip keep copy factual and non-judgmental: no streak-shaming, and no stock, crypto, mutual fund, or loan advice.
+### Session and data ownership
+- Profiles are tied to an `HttpOnly`, `SameSite=Lax` cookie (`pocksy_sid`, 1-year max age, `Secure` over HTTPS), with no account password or bank login required.
+- Closing a browser tab does **not** erase your data — it remains in SQLite on the server. However, there is currently no username/password login or recovery flow; clearing browser cookies or switching devices starts a new session and cannot re-attach to the previous profile.
+
+### Data export and deletion
+- Export profile data as JSON or CSV from `/settings`.
+- Selecting **Delete all data** unlinks profile-owned receipt files referenced by `capture_jobs` under `data/uploads/`, deletes the `profiles` row (cascading to profile-scoped tables), removes the active `sessions` row, and clears the `pocksy_sid` cookie.
+- The shared global UI translation cache is retained because it stores static UI strings only, not user financial data.
+
+### PDF and document processing
+- Password-protected PDFs and passwords are read in memory (`io.BytesIO`), decrypted, and optionally page-sliced via `pypdf`. Passwords are never stored, logged, or forwarded to external APIs.
+- The unlocked PDF bytes are transmitted over HTTPS to Sarvam Document AI (`https://api.sarvam.ai/doc-ai/v1/job/extract`) for table extraction and are **not** persisted to disk.
+- Extracted transaction rows (without Page 1 KYC/customer headers) are stored temporarily in `statement_import_jobs.result_json` for user review until committed or discarded; confirmed transactions are saved to the relevant account.
+- The bundled sample receipt (`app/static/sample-receipt.png`) is synthetic, and debug payloads redact presigned URLs and credential metadata.
+
+### Security controls
+- **CSRF protection:** On `POST`, `PUT`, `PATCH`, and `DELETE` requests, if an `Origin` header is present, its host must match `X-Forwarded-Host` / `Host` (otherwise FastAPI returns `403`). Requests without an `Origin` header rely on `SameSite=Lax` cookie semantics.
+- **Production vs local headers:** In Docker deployments, `Caddyfile` enforces TLS, a `12MB` request body limit, `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and a `Content-Security-Policy` (which permits `'unsafe-inline'` scripts/styles for the server-rendered frontend). Those headers are not applied automatically during bare local `uvicorn` dev runs.
+- **Hardened defaults:** OpenAPI/docs routes stay disabled unless `POCKSY_ENABLE_DOCS=1`, the Docker image runs as non-root (`appuser`), and local databases and uploads under `data/` are git-ignored.
+- **Advice boundary:** Pocksy and Pip avoid streak-shaming and do not recommend stocks, crypto, mutual funds, or loans.
+
+---
+
+## Acknowledgements
+
+- **[Sarvam AI](https://www.sarvam.ai/)** — for the hackathon platform, APIs, and AI credits that power Pocksy's voice, vision, translation, speech, and agent stack.
