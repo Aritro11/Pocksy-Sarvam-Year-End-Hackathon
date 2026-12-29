@@ -507,7 +507,7 @@ def _render_recurring_row(b: Any) -> str:
         <div class="rec-text-group">
           {paid_btn}
           {skip_btn}
-          <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post" onsubmit="return confirm('Remove {e(b['name'])}?');">
+          <form class="inline" action="/review/bills/{e(b['id'])}/delete" method="post" onsubmit="return confirm('Remove this recurring expense?');">
             <button type="submit" class="rec-text-btn danger">Remove</button>
           </form>
         </div>

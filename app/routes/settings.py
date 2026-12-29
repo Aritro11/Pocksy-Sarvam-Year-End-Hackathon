@@ -542,6 +542,14 @@ async def export_json(request: Request) -> Response:
     )
 
 
+def _csv_safe(val: object) -> str:
+    """Neutralize spreadsheet formula prefixes (CWE-1236) in exported CSV cells."""
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 @router.get("/settings/export.csv")
 async def export_csv(request: Request) -> Response:
     with get_conn() as conn:
@@ -564,17 +572,17 @@ async def export_csv(request: Request) -> Response:
     for r in rows:
         amt_inr = paise_to_input(int(r["amount_paise"]))
         writer.writerow([
-            r["date_iso"],
-            r["payee"],
+            _csv_safe(r["date_iso"]),
+            _csv_safe(r["payee"]),
             amt_inr,
-            r["direction"],
-            r["kind"],
-            r["category"],
-            acc_map.get(str(r["account_id"] or ""), ""),
-            r["utr"] or "",
-            r["source"],
-            r["worth_it"] or "",
-            r["raw_note"] or "",
+            _csv_safe(r["direction"]),
+            _csv_safe(r["kind"]),
+            _csv_safe(r["category"]),
+            _csv_safe(acc_map.get(str(r["account_id"] or ""), "")),
+            _csv_safe(r["utr"] or ""),
+            _csv_safe(r["source"]),
+            _csv_safe(r["worth_it"] or ""),
+            _csv_safe(r["raw_note"] or ""),
         ])
     return Response(
         content=buf.getvalue(),
@@ -591,6 +599,24 @@ async def delete_all_data(request: Request, confirm: str = Form(default="")) -> 
         token, profile = get_session_profile(conn, request)
         if profile is None:
             return RedirectResponse(url="/onboarding", status_code=303)
+        from pathlib import Path as _Path
+        from app.db import UPLOADS_DIR as _UPLOADS_DIR
+
+        uploads_root = _UPLOADS_DIR.resolve()
+        file_rows = conn.execute(
+            "SELECT saved_path FROM capture_jobs WHERE profile_id = ? AND saved_path IS NOT NULL",
+            (profile["id"],),
+        ).fetchall()
+        for fr in file_rows:
+            raw_p = str(fr["saved_path"] or "").strip()
+            if not raw_p:
+                continue
+            try:
+                p = _Path(raw_p).resolve()
+                if p.is_relative_to(uploads_root) and p.is_file():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
         conn.execute("DELETE FROM profiles WHERE id = ?", (profile["id"],))
         if token:
             conn.execute("DELETE FROM sessions WHERE token = ?", (token,))

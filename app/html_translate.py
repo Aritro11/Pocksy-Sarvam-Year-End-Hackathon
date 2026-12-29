@@ -17,11 +17,20 @@ import os
 import re
 from typing import Any
 
-from app.db import get_conn
+from app.db import consume_sarvam_quota, get_conn
 from app.i18n import normalize_lang_code, text_hash
 from app.services import _warm_string_list
 
 _SKIP_TAGS = {"script", "style", "pre", "code", "textarea", "svg"}
+_SKIP_CLASSES = {
+    "toast",
+    "pip-reply-body",
+    "ask-question",
+    "ledger-title",
+    "worth-title",
+    "pip-chat-item",
+    "warn-callout",
+}
 _LANG_ATTR_RE = re.compile(r'<html[^>]*\blang="([a-z]{2}-IN)"', re.IGNORECASE)
 _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 _NON_LATIN_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0900-\u0DFF]")
@@ -159,6 +168,7 @@ class _HtmlTextTranslator(HTMLParser):
         self.seen_misses = seen_misses
         self.out: list[str] = []
         self._skip_depth = 0
+        self._skip_stack: list[tuple[str, bool]] = []
         self._in_lang_select = 0
         self._in_body = False
 
@@ -190,19 +200,24 @@ class _HtmlTextTranslator(HTMLParser):
         if tl == "body":
             self._in_body = True
         attr_map = dict(attrs)
-        is_lang_sel = tl == "select" and "lang-select" in str(attr_map.get("class") or "")
-        no_tr_attr = "data-no-translate" in attr_map
+        cls_tokens = set(str(attr_map.get("class") or "").split())
+        is_lang_sel = tl == "select" and "lang-select" in cls_tokens
+        no_tr_attr = "data-no-translate" in attr_map or bool(cls_tokens & _SKIP_CLASSES)
         skip_now = self._skip_depth > 0 or self._in_lang_select > 0 or tl in _SKIP_TAGS or is_lang_sel or no_tr_attr
         self.out.append(f"<{tag}{self._render_attrs(tag, attrs, skip_now)}>")
         if tl in _SKIP_TAGS:
             self._skip_depth += 1
+        elif no_tr_attr:
+            self._skip_depth += 1
+            self._skip_stack.append((tl, True))
         if is_lang_sel:
             self._in_lang_select += 1
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tl = tag.lower()
         attr_map = dict(attrs)
-        no_tr_attr = "data-no-translate" in attr_map
+        cls_tokens = set(str(attr_map.get("class") or "").split())
+        no_tr_attr = "data-no-translate" in attr_map or bool(cls_tokens & _SKIP_CLASSES)
         skip_now = self._skip_depth > 0 or self._in_lang_select > 0 or tl in _SKIP_TAGS or no_tr_attr
         self.out.append(f"<{tag}{self._render_attrs(tag, attrs, skip_now)} />")
 
@@ -210,6 +225,10 @@ class _HtmlTextTranslator(HTMLParser):
         tl = tag.lower()
         if tl in _SKIP_TAGS and self._skip_depth > 0:
             self._skip_depth -= 1
+        elif self._skip_stack and self._skip_stack[-1][0] == tl:
+            self._skip_stack.pop()
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
         if tl == "select" and self._in_lang_select > 0:
             self._in_lang_select -= 1
         self.out.append(f"</{tag}>")
@@ -232,7 +251,13 @@ def detect_html_lang(html_text: str) -> str:
     return normalize_lang_code(m.group(1)) if m else "en-IN"
 
 
-async def translate_html_document(html_text: str, lang_code: str, *, allow_api: bool = True) -> str:
+async def translate_html_document(
+    html_text: str,
+    lang_code: str,
+    *,
+    allow_api: bool = True,
+    ip_addr: str | None = None,
+) -> str:
     """Translate visible static English text nodes using the global SQLite cache."""
     norm = normalize_lang_code(lang_code)
     if norm == "en-IN":
@@ -252,6 +277,11 @@ async def translate_html_document(html_text: str, lang_code: str, *, allow_api: 
 
         if not misses or not has_key:
             return first_pass
+
+        if ip_addr:
+            allowed, _ = consume_sarvam_quota(conn, ip_addr, units=1)
+            if not allowed:
+                return first_pass
 
         # Cap per-page live API warming to 30 uncached strings and 12s so pages stay responsive.
         try:

@@ -1312,18 +1312,18 @@ async def taper_promise(request: Request, promise_id: str, action: str = Form(..
             new_max = max(0, int(nxt))
             new_nxt = max(0, new_max - 1) if new_max > 1 else None
             conn.execute(
-                "UPDATE promises SET max_count = ?, next_period_target = ?, week_start_iso = ?, retry_count = 0 WHERE id = ?",
-                (new_max, new_nxt, get_week_start_iso(), promise_id),
+                "UPDATE promises SET max_count = ?, next_period_target = ?, week_start_iso = ?, retry_count = 0 WHERE id = ? AND profile_id = ?",
+                (new_max, new_nxt, get_week_start_iso(), promise_id, profile["id"]),
             )
         elif action == "retry":
             conn.execute(
-                "UPDATE promises SET week_start_iso = ?, retry_count = retry_count + 1 WHERE id = ?",
-                (get_week_start_iso(), promise_id),
+                "UPDATE promises SET week_start_iso = ?, retry_count = retry_count + 1 WHERE id = ? AND profile_id = ?",
+                (get_week_start_iso(), promise_id, profile["id"]),
             )
         elif action == "ease":
             conn.execute(
-                "UPDATE promises SET max_count = ?, week_start_iso = ?, retry_count = 0 WHERE id = ?",
-                (cur_max + 1, get_week_start_iso(), promise_id),
+                "UPDATE promises SET max_count = ?, week_start_iso = ?, retry_count = 0 WHERE id = ? AND profile_id = ?",
+                (cur_max + 1, get_week_start_iso(), promise_id, profile["id"]),
             )
         conn.commit()
     return RedirectResponse(url="/plan?tab=promises&msg=Promise+updated", status_code=303)

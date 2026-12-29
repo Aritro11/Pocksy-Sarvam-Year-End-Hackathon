@@ -2380,3 +2380,90 @@ def test_profile_drawer_logs_dues_and_budget_rebalance(tmp_path: Path, monkeypat
         assert snap["next_month_adjustment_paise"] == -150000
         assert snap["cycle_cap_paise"] == 650000
     assert "This month:" in c.get("/settings").text and "Next month:" in c.get("/settings").text
+
+
+def test_security_hardening_fixes(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json
+    from starlette.requests import Request as StarletteRequest
+    from app.routes.common import client_ip
+    from app.html_translate import translate_html_document
+
+    c = _reset_db(tmp_path, monkeypatch)
+    assert c.post("/demo/start").status_code == 303
+
+    # 1) client_ip ignores spoofed CF-Connecting-IP and takes rightmost X-Forwarded-For hop
+    monkeypatch.delenv("POCKSY_TRUST_CF", raising=False)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [
+            (b"cf-connecting-ip", b"127.0.0.1"),
+            (b"x-forwarded-for", b"127.0.0.1, 203.0.113.9"),
+        ],
+        "client": ("10.0.0.2", 1234),
+    }
+    assert client_ip(StarletteRequest(scope)) == "203.0.113.9"
+
+    # 2) Cross-origin POST is rejected with 403
+    bad_origin = c.post(
+        "/settings/delete-data",
+        data={"confirm": "yes"},
+        headers={"origin": "https://evil.example"},
+    )
+    assert bad_origin.status_code == 403
+
+    # 3) Bill name containing single quote does not inject into inline confirm()
+    c.post("/review/bills", data={"name": "Mom's Wi-Fi", "amount": "500", "due_date_iso": "2027-01-05"})
+    plan_html = c.get("/plan?tab=recurring").text
+    assert "return confirm('Remove this recurring expense?');" in plan_html
+    assert "confirm('Remove Mom" not in plan_html
+
+    # 4) confirm_stage bounds count and handles non-integer values safely
+    prof = _client_profile(c)
+    assert prof is not None
+    with db_module.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO staged_entries(id, profile_id, source, transcript, detected_lang, items_json, created_at) VALUES ('stg-dos', ?, 'typed', 'tea 10', 'en-IN', ?, ?)",
+            (prof["id"], json.dumps([{"payee": "Tea", "amount_paise": 1000, "category": "Food", "direction": "debit"}]), db_module._now_iso()),
+        )
+        conn.commit()
+    res_huge = c.post("/capture/stage/stg-dos/confirm", data={"count": "99999999", "payee_0": "Tea", "amount_0": "10", "cat_0": "Food", "dir_0": "debit"})
+    assert res_huge.status_code == 303
+
+    # 5) CSV export neutralizes leading formula characters
+    c.post("/capture/manual", data={"amount": "15", "payee": "=SUM(1,2)", "direction": "debit", "category": "Food"})
+    csv_txt = c.get("/settings/export.csv").text
+    assert "'=SUM(1,2)" in csv_txt
+
+    # 6) translate_html_document skips dynamic user content classes and respects quota
+    monkeypatch.setenv("SARVAM_API_KEY", "dummy-test-key")
+    monkeypatch.setenv("POCKSY_DAILY_IP_LIMIT", "1")
+    with db_module.get_conn() as conn:
+        db_module.consume_sarvam_quota(conn, "198.51.100.7", units=1)
+    sample_html = '<html lang="hi-IN"><body><div class="toast">Secret user toast</div><div class="ledger-title">Chai shop</div></body></html>'
+    out_html = asyncio.run(translate_html_document(sample_html, "hi-IN", ip_addr="198.51.100.7"))
+    assert "Secret user toast" in out_html and "Chai shop" in out_html
+
+    # 7) delete_all_data removes uploaded receipt files from disk
+    up_file = db_module.UPLOADS_DIR / "test_receipt_del.png"
+    up_file.parent.mkdir(parents=True, exist_ok=True)
+    up_file.write_bytes(b"fake-png")
+    with db_module.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO capture_jobs(id, profile_id, received_at, filename, content_type, size_bytes, saved_path, parse_status) VALUES ('job-del', ?, ?, 'r.png', 'image/png', 8, ?, 'parsed')",
+            (prof["id"], db_module._now_iso(), str(up_file)),
+        )
+        conn.commit()
+    assert up_file.exists()
+    del_res = c.post("/settings/delete-data", data={"confirm": "yes"})
+    assert del_res.status_code == 303
+    assert not up_file.exists()
+
+    # 8) Low fixes: /docs and /openapi.json disabled by default; backslash redirect blocked in /language
+    assert c.get("/docs").status_code == 404
+    assert c.get("/openapi.json").status_code == 404
+    lang_res = c.post("/language", data={"lang": "en-IN", "next": "/\\evil.example"})
+    assert lang_res.status_code == 303
+    assert lang_res.headers["location"] == "/"

@@ -14,7 +14,11 @@ ENV POCKSY_DATA_DIR=/data \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH"
 
-RUN mkdir -p /data/uploads
+RUN mkdir -p /data/uploads \
+    && useradd --system --uid 10001 --create-home appuser \
+    && chown -R appuser:appuser /app /data
+
+USER appuser
 
 EXPOSE 8000
 

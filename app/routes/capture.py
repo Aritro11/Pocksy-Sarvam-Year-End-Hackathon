@@ -460,7 +460,10 @@ async def _run_document_ai_job(job_id: str, file_bytes: bytes, filename: str, co
         result = await extract_payment_receipt(file_bytes, filename, content_type)
         status = "parsed" if result.get("ok") else "error"
     except Exception as exc:  # noqa: BLE001
-        result = {"ok": False, "stage": "exception", "error": str(exc)}
+        import logging
+
+        logging.getLogger("pocksy.capture").exception("Document AI job %s failed: %s", job_id, type(exc).__name__)
+        result = {"ok": False, "stage": "exception", "error": "Receipt extraction failed. Please try again."}
         status = "error"
 
     linked_tx_id: str | None = None
@@ -800,7 +803,7 @@ async def capture_manual(
 
 @router.post("/capture/text")
 async def capture_text(request: Request, text: str = Form(...)) -> RedirectResponse:
-    raw = text.strip()
+    raw = text.strip()[:2000]
     if not raw:
         return RedirectResponse(url="/capture?tab=type&note=Enter+a+note", status_code=303)
     with get_conn() as conn:
@@ -878,7 +881,10 @@ async def view_stage(request: Request, stage_id: str) -> HTMLResponse:
 @router.post("/capture/stage/{stage_id}/confirm")
 async def confirm_stage(stage_id: str, request: Request) -> RedirectResponse:
     form = await request.form()
-    count = int(form.get("count") or 0)
+    try:
+        raw_count = int(form.get("count") or 0)
+    except (ValueError, TypeError):
+        raw_count = 0
     saved_ids: list[str] = []
     total_paise = 0
     with get_conn() as conn:
@@ -891,6 +897,12 @@ async def confirm_stage(stage_id: str, request: Request) -> RedirectResponse:
         ).fetchone()
         if stage is None:
             raise HTTPException(status_code=404, detail="Staged entry not found")
+        try:
+            staged_items = json.loads(str(stage["items_json"] or "[]"))
+        except json.JSONDecodeError:
+            staged_items = []
+        max_items = min(len(staged_items) if isinstance(staged_items, list) else 0, 50)
+        count = max(0, min(raw_count, max_items))
         for i in range(count):
             payee = str(form.get(f"payee_{i}") or "").strip()
             paise = parse_inr_to_paise(str(form.get(f"amount_{i}") or ""))
@@ -915,7 +927,7 @@ async def confirm_stage(stage_id: str, request: Request) -> RedirectResponse:
             if tx_id:
                 saved_ids.append(tx_id)
             total_paise += paise
-        conn.execute("DELETE FROM staged_entries WHERE id = ?", (stage_id,))
+        conn.execute("DELETE FROM staged_entries WHERE id = ? AND profile_id = ?", (stage_id, profile["id"]))
         conn.commit()
     undo_param = ",".join(saved_ids)
     return RedirectResponse(
@@ -934,6 +946,10 @@ async def capture_statement(request: Request, statement: UploadFile = File(...))
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Statement exceeds 10 MB limit.")
     rows = parse_csv_statement(raw, fallback_date_iso=today_iso())
+    max_csv_rows = 500
+    truncated_csv = len(rows) > max_csv_rows
+    if truncated_csv:
+        rows = rows[:max_csv_rows]
     inserted = 0
     merged = 0
     fallback_dates = 0
@@ -964,8 +980,9 @@ async def capture_statement(request: Request, statement: UploadFile = File(...))
         # CSV import never counts as a balance check; keep last_balance_checked_at untouched.
         conn.commit()
     fb_note = f",+{fallback_dates}+date(s)+need+review" if fallback_dates else ""
+    trunc_note = f"+(capped+at+{max_csv_rows}+rows)" if truncated_csv else ""
     return RedirectResponse(
-        url=f"/capture?tab=csv&note=Imported+{inserted}+new,+merged+{merged}+exact+UTR+matches{fb_note}",
+        url=f"/capture?tab=csv&note=Imported+{inserted}+new,+merged+{merged}+exact+UTR+matches{fb_note}{trunc_note}",
         status_code=303,
     )
 
@@ -984,6 +1001,8 @@ async def capture_pdf_statement(request: Request, statement_pdf: UploadFile = Fi
     raw = await statement_pdf.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="PDF exceeds 10 MB limit.")
+    if not raw.startswith(b"%PDF-"):
+        return RedirectResponse(url="/capture?tab=csv&note=Invalid+PDF+file", status_code=303)
     res = await extract_bank_statement_pdf(raw, statement_pdf.filename or "statement.pdf")
     if not res.get("ok"):
         err = str(res.get("error") or "PDF extraction failed")[:100]
@@ -1360,8 +1379,8 @@ async def retry_receipt(request: Request, job_id: str, background_tasks: Backgro
         allowed, quota_err = consume_sarvam_quota(conn, client_ip(request), units=1)
         if not allowed:
             raise HTTPException(status_code=429, detail=quota_err)
-        file_path = Path(row["saved_path"])
-        if not file_path.is_file():
+        file_path = Path(str(row["saved_path"])).resolve()
+        if not file_path.is_relative_to(UPLOADS_DIR.resolve()) or not file_path.is_file():
             raise HTTPException(status_code=404, detail="Saved file missing on disk.")
         conn.execute(
             "UPDATE capture_jobs SET parse_status = 'processing', parse_result_json = NULL, tx_action = NULL WHERE id = ? AND profile_id = ?",

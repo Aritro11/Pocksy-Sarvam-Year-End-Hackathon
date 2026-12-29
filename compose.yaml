@@ -6,6 +6,7 @@ services:
       - .env
     environment:
       POCKSY_DATA_DIR: /data
+      POCKSY_ENFORCE_LOCAL_LIMIT: "1"
     volumes:
       - pocksy_data:/data
     expose:

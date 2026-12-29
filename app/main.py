@@ -10,7 +10,9 @@ Modular architecture:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
@@ -19,13 +21,32 @@ from fastapi.responses import Response
 from app.db import init_db
 from app.html_translate import detect_html_lang, translate_html_document
 from app.routes import ask, buy, capture, dues, home, logs, onboarding, plan, review, settings
+from app.routes.common import client_ip
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT_DIR / ".env.local")
 load_dotenv(ROOT_DIR / ".env")
 
-app = FastAPI(title="Pocksy")
+_enable_docs = os.getenv("POCKSY_ENABLE_DOCS", "") == "1"
+app = FastAPI(
+    title="Pocksy",
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
+)
 init_db()
+
+
+@app.middleware("http")
+async def _csrf_origin_middleware(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin", "").strip()
+        if origin:
+            origin_host = urlparse(origin).netloc.lower()
+            req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+            if not origin_host or (req_host and origin_host != req_host):
+                return Response(content="Forbidden: cross-origin request rejected", status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -43,7 +64,7 @@ async def _auto_translate_html_middleware(request: Request, call_next):
     lang_code = detect_html_lang(html_text)
     if lang_code != "en-IN":
         try:
-            html_text = await translate_html_document(html_text, lang_code)
+            html_text = await translate_html_document(html_text, lang_code, ip_addr=client_ip(request))
         except Exception:  # noqa: BLE001
             pass
     headers = {

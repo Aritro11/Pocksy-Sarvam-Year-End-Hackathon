@@ -33,12 +33,17 @@ def is_https_request(request: Request) -> bool:
 
 
 def client_ip(request: Request) -> str:
-    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
-    if cf_ip:
-        return cf_ip[:64]
-    xff = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    """Resolve client IP without trusting spoofable client-supplied proxy headers."""
+    if os.getenv("POCKSY_TRUST_CF", "") == "1":
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            return cf_ip[:64]
+    xff = request.headers.get("x-forwarded-for", "").strip()
     if xff:
-        return xff[:64]
+        # Take the rightmost hop written by our reverse proxy, never the spoofable leftmost client value.
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
     if request.client and request.client.host:
         return str(request.client.host)[:64]
     return "unknown"

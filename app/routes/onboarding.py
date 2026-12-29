@@ -141,7 +141,14 @@ async def switch_language(request: Request, lang: str = Form(...), next: str = F
         except Exception:  # noqa: BLE001
             # Never fail a language switch with 500; uncached keys fall back cleanly to English.
             pass
-    safe_next = next if next.startswith("/") and not next.startswith("//") else "/"
+    safe_next = (
+        next
+        if next.startswith("/")
+        and not next.startswith("//")
+        and "\\" not in next
+        and not any(ord(ch) < 32 for ch in next)
+        else "/"
+    )
     if quota_note and safe_next == "/onboarding":
         from urllib.parse import quote as _quote
         safe_next = f"/onboarding?err={_quote('Translation limit reached for today — some labels are shown in English.')}"

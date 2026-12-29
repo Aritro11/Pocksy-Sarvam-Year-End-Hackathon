@@ -544,6 +544,7 @@ async def ask_new_thread(request: Request) -> RedirectResponse:
 
 @router.post("/ask", response_class=HTMLResponse)
 async def ask_submit(request: Request, question: str = Form(...), thread_id: str = Form(default="")) -> HTMLResponse:
+    question = question.strip()[:2000]
     with get_conn() as conn:
         token, profile = get_session_profile(conn, request)
         if profile is None:
